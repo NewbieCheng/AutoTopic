@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+__pycache__/
+.venv/
+venv/
+*.pyc
+
+# Local app data and secrets
+.xhs-data/
+*.sqlite
+*.sqlite3
+*.db
+.secret_key
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+dist-node/
+dist-electron/
+dist-cli/
+release/
+out/
+coverage/
+
+# Logs and caches
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vite/
+.turbo/
+.cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Large vendored upstream source. Recreate with npm run xhs:vendor.
+vendor/XHS_ALL_IN_ONE/
+!vendor/
+!vendor/XHS_ALL_IN_ONE_COMMIT.txt

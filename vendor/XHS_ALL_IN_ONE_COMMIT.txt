@@ -1,0 +1,2 @@
+https://github.com/cv-cat/XHS_ALL_IN_ONE.git
+master commit: 4eb334fa7ee6c387a2966f2dcc6b89cfd8c0c678

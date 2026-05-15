@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+requests
+PyExecJS
+loguru
+python-dotenv
+retry
+cryptography
+qrcode
+aiohttp
+openpyxl
+Pillow>=9.2

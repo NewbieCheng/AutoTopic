@@ -1,0 +1,82 @@
+{
+  "name": "no996-autopic",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A desktop agent for content topic research, generation workflows, and external AI tool integration.",
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "bin": {
+    "autopic": "dist-cli/cli.js"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron dist-electron/main.js\"",
+    "dev:core": "tsx src/cli/cli.ts",
+    "build": "npm run typecheck && npm run build:renderer && npm run build:node",
+    "build:renderer": "vite build",
+    "build:node": "tsup src/electron/main.ts src/electron/preload.ts src/cli/cli.ts --format esm --target node20 --splitting false --clean --out-dir dist-node && node scripts/copy-node-builds.mjs",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && electron-builder",
+    "package:win": "npm run build && electron-builder --win nsis",
+    "package:mac": "npm run build && electron-builder --mac dmg",
+    "lint:ci": "npm run typecheck",
+    "xhs:install": "python -m pip install -r src-python/xhs_backend/requirements.txt",
+    "xhs:vendor": "node scripts/install-xhs-vendor.mjs",
+    "xhs:setup": "npm run xhs:install && npm run xhs:vendor"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^5.0.0",
+    "commander": "^12.1.0",
+    "electron-store": "^10.0.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.10",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "tsup": "^8.3.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "co.no996.autopic",
+    "productName": "No996 Autopic",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "dist-cli/**",
+      "src-python/**",
+      "vendor/XHS_ALL_IN_ONE/**",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
