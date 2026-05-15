@@ -25,8 +25,24 @@ export class XhsClient {
     return this.request(`/api/accounts/${accountId}/check`, { method: 'POST' });
   }
 
+  deleteAccount(accountId: number): Promise<unknown> {
+    return this.request(`/api/accounts/${accountId}`, { method: 'DELETE' });
+  }
+
   startQrLogin(): Promise<unknown> {
     return this.request('/api/login-sessions/qr', { method: 'POST' });
+  }
+
+  checkQrLogin(payload: unknown): Promise<unknown> {
+    return this.request('/api/login-sessions/qr/check', { method: 'POST', body: payload });
+  }
+
+  sendPhoneCode(payload: unknown): Promise<unknown> {
+    return this.request('/api/login-sessions/phone/send-code', { method: 'POST', body: payload });
+  }
+
+  confirmPhoneLogin(payload: unknown): Promise<unknown> {
+    return this.request('/api/login-sessions/phone/confirm', { method: 'POST', body: payload });
   }
 
   crawlSearch(payload: unknown): Promise<unknown> {
@@ -35,6 +51,18 @@ export class XhsClient {
 
   crawlUrls(payload: unknown): Promise<unknown> {
     return this.request('/api/xhs/crawl/urls', { method: 'POST', body: payload });
+  }
+
+  crawlUserNotes(payload: unknown): Promise<unknown> {
+    return this.request('/api/xhs/crawl/user-notes', { method: 'POST', body: payload });
+  }
+
+  crawlHomefeed(payload: unknown): Promise<unknown> {
+    return this.request('/api/xhs/crawl/homefeed', { method: 'POST', body: payload });
+  }
+
+  searchUsers(payload: unknown): Promise<unknown> {
+    return this.request('/api/xhs/search/users', { method: 'POST', body: payload });
   }
 
   listNotes(params: Record<string, string | number | boolean | undefined> = {}): Promise<unknown> {
@@ -57,11 +85,15 @@ export class XhsClient {
     return this.request('/api/notes/batch-tag', { method: 'POST', body: payload });
   }
 
-  exportNotes(payload: { note_ids: number[]; format?: 'json' | 'csv' }): Promise<unknown> {
-    const format = payload.format || 'json';
+  deleteNotes(payload: { note_ids: number[] }): Promise<unknown> {
+    return this.request('/api/notes', { method: 'DELETE', body: payload });
+  }
+
+  exportNotes(payload: { note_ids: number[]; format?: 'json' | 'csv'; export_dir?: string }): Promise<unknown> {
+    const format = payload.format || 'csv';
     return this.request(`/api/notes/export?format=${encodeURIComponent(format)}`, {
       method: 'POST',
-      body: payload.note_ids
+      body: payload
     });
   }
 

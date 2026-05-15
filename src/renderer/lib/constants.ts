@@ -1,4 +1,4 @@
-export const WORKFLOW_STEPS = ["采集感知", "分析与选题", "业务融合", "内容生成", "发布分发", "监控互动", "复盘报告"];
+export const WORKFLOW_STEPS = ["采集和素材", "分析与选题", "业务融合", "内容生成", "发布分发", "监控互动", "复盘报告"];
 
 export const THEME_PRESETS = [
   { id: 'slate', label: { 'zh-CN': '曜石黑', 'en-US': 'Obsidian', 'ja-JP': '黒曜石' }, accent: '#18181b', soft: '#f4f4f5', border: '#d4d4d8' },

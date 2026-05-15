@@ -514,7 +514,8 @@ def import_cookie(payload: ImportCookieRequest):
     profile: dict[str, Any] = {}
     try:
         api = xhs_login_api()
-        success, data, _ = api.get_user_info(cookies_to_dict(cookie_text))
+        with direct_xhs_request_env():
+            success, data, _ = api.get_user_info(cookies_to_dict(cookie_text))
         if not success:
             raise RuntimeError("Failed to fetch XHS user info")
         external_user_id = data.get("user_id", "") or data.get("id", "")
@@ -553,7 +554,8 @@ def check_account(account_id: int):
     message = ""
     try:
         api = xhs_login_api()
-        success, _, _ = api.get_user_info(cookies_to_dict(cookie_text))
+        with direct_xhs_request_env():
+            success, _, _ = api.get_user_info(cookies_to_dict(cookie_text))
         if not success:
             raise RuntimeError("Cookie is invalid or expired")
     except Exception as exc:
@@ -569,8 +571,9 @@ def check_account(account_id: int):
 def create_qr_login():
     try:
         api = xhs_login_api()
-        cookies = api.generate_init_cookies()
-        success, message, payload = api.generate_qrcode(cookies)
+        with direct_xhs_request_env():
+            cookies = api.generate_init_cookies()
+            success, message, payload = api.generate_qrcode(cookies)
         if not success or not payload:
             raise RuntimeError(message)
         return {"qr_id": payload["qr_id"], "code": payload["code"], "qr_url": payload["qr_url"], "cookies": payload["cookies"]}
@@ -586,30 +589,31 @@ def crawl_search(payload: CrawlSearchRequest):
     items: list[dict[str, Any]] = []
     comments_by_note: dict[str, list[dict[str, Any]]] = {}
     try:
-        for page in range(1, payload.pages + 1):
-            success, message, raw_payload = api.search_note(query=payload.keyword, page=page, cookies_str=cookies)
-            if not success:
-                raise RuntimeError(message or "XHS search failed")
-            data = (raw_payload or {}).get("data") or {}
-            raw_items = data.get("items") or data.get("notes") or data.get("list") or []
-            for raw_item in raw_items:
-                if not isinstance(raw_item, dict) or raw_item.get("model_type") in ("rec_query", "hot_query"):
-                    continue
-                note = normalize_search_item(raw_item)
-                if note.get("note_url"):
-                    detail_success, _, detail_raw = api.get_note_info(url=note["note_url"], cookies_str=cookies)
-                    if detail_success:
-                        note = normalize_detail(detail_raw or {}, source_url=note["note_url"])
-                if payload.fetch_comments and note.get("note_url"):
-                    cs, _, cr = api.get_note_all_comment(url=note["note_url"], cookies_str=cookies)
-                    if cs:
-                        comments_by_note[note["note_id"]] = normalize_comments(cr)
-                items.append(note)
-                if len(items) >= payload.max_notes:
+        with direct_xhs_request_env():
+            for page in range(1, payload.pages + 1):
+                success, message, raw_payload = api.search_note(query=payload.keyword, page=page, cookies_str=cookies)
+                if not success:
+                    raise RuntimeError(message or "XHS search failed")
+                data = (raw_payload or {}).get("data") or {}
+                raw_items = data.get("items") or data.get("notes") or data.get("list") or []
+                for raw_item in raw_items:
+                    if not isinstance(raw_item, dict) or raw_item.get("model_type") in ("rec_query", "hot_query"):
+                        continue
+                    note = normalize_search_item(raw_item)
+                    if note.get("note_url"):
+                        detail_success, _, detail_raw = api.get_note_info(url=note["note_url"], cookies_str=cookies)
+                        if detail_success:
+                            note = normalize_detail(detail_raw or {}, source_url=note["note_url"])
+                    if payload.fetch_comments and note.get("note_url"):
+                        cs, _, cr = api.get_note_all_comment(url=note["note_url"], cookies_str=cookies)
+                        if cs:
+                            comments_by_note[note["note_id"]] = normalize_comments(cr)
+                    items.append(note)
+                    if len(items) >= payload.max_notes:
+                        break
+                if len(items) >= payload.max_notes or not data.get("has_more", False):
                     break
-            if len(items) >= payload.max_notes or not data.get("has_more", False):
-                break
-            time.sleep(0.5)
+                time.sleep(0.5)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     saved = save_notes(account["id"], items, comments_by_note) if payload.save_to_library else []
@@ -624,22 +628,23 @@ def crawl_urls(payload: CrawlUrlsRequest):
     items: list[dict[str, Any]] = []
     comments_by_note: dict[str, list[dict[str, Any]]] = {}
     errors: list[dict[str, str]] = []
-    for url in payload.urls:
-        try:
-            success, message, raw_payload = api.get_note_info(url=url, cookies_str=cookies)
-            if not success:
-                errors.append({"url": url, "error": message or "XHS detail failed"})
-                continue
-            note = normalize_detail(raw_payload or {}, source_url=url)
-            if payload.fetch_comments:
-                cs, cm, cr = api.get_note_all_comment(url=url, cookies_str=cookies)
-                if cs:
-                    comments_by_note[note["note_id"]] = normalize_comments(cr)
-                else:
-                    errors.append({"url": url, "error": cm or "XHS comment crawl failed"})
-            items.append(note)
-        except Exception as exc:
-            errors.append({"url": url, "error": str(exc)})
+    with direct_xhs_request_env():
+        for url in payload.urls:
+            try:
+                success, message, raw_payload = api.get_note_info(url=url, cookies_str=cookies)
+                if not success:
+                    errors.append({"url": url, "error": message or "XHS detail failed"})
+                    continue
+                note = normalize_detail(raw_payload or {}, source_url=url)
+                if payload.fetch_comments:
+                    cs, cm, cr = api.get_note_all_comment(url=url, cookies_str=cookies)
+                    if cs:
+                        comments_by_note[note["note_id"]] = normalize_comments(cr)
+                    else:
+                        errors.append({"url": url, "error": cm or "XHS comment crawl failed"})
+                items.append(note)
+            except Exception as exc:
+                errors.append({"url": url, "error": str(exc)})
     saved = save_notes(account["id"], items, comments_by_note) if payload.save_to_library else []
     return {"items": items, "saved_items": saved, "errors": errors, "result_count": len(items), "saved_count": len(saved)}
 

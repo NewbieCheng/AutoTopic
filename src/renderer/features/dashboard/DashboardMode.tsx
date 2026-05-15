@@ -1,7 +1,10 @@
 // @ts-nocheck
 import React, { useEffect, useState } from 'react';
 import { Icon } from '../../components/ui/Icon';
+import { SelectBox } from '../../components/ui/SelectBox';
 import { getXhsApi } from '../../lib/xhsApi';
+import { XhsNoteViewer, getXhsCommentCount, getXhsImageSrc } from './XhsNoteViewer';
+import { loadXhsSafetySettings, loadXhsSafetyUsage, saveXhsSafetyUsage } from '../../lib/xhsSafety';
 
 const PerceptionTab = ({ isEnglish = false, isDark = false }) => {
   const [keyword, setKeyword] = useState('');
@@ -48,7 +51,7 @@ const PerceptionTab = ({ isEnglish = false, isDark = false }) => {
   return (
     <div className="space-y-8 animate-in fade-in">
       <header className={`border-b pb-5 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
-        <h2 className={`text-2xl font-semibold tracking-tight ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Collection Sensing Network' : '采集感知网络'}</h2>
+        <h2 className={`text-2xl font-semibold tracking-tight ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Collection and Materials' : '采集和素材'}</h2>
         <p className={`text-sm mt-2 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Capture hotlists, competitor posts, and deep comment data to support topic decisions.' : '抓取全网热榜、竞对爆文与深层评论数据，为选题提供真实佐证。'}</p>
       </header>
 
@@ -460,23 +463,32 @@ const ReportTab = () => {
   );
 };
 
-const XhsCollectionTab = ({ isEnglish = false, isDark = false }) => {
+const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = () => {}, collectionSubtab = 'collect' }) => {
   const [service, setService] = useState(null);
   const [accounts, setAccounts] = useState([]);
   const [selectedAccountId, setSelectedAccountId] = useState('');
-  const [cookieText, setCookieText] = useState('');
+  const [selectedPlatformIds, setSelectedPlatformIds] = useState(['xhs']);
+  const [showPlatformMenu, setShowPlatformMenu] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [urlText, setUrlText] = useState('');
-  const [fetchComments, setFetchComments] = useState(true);
+  const [fetchComments, setFetchComments] = useState(false);
   const [mode, setMode] = useState('search');
+  const [sortTypeChoice, setSortTypeChoice] = useState('0');
+  const [noteType, setNoteType] = useState('0');
+  const [noteTime, setNoteTime] = useState('0');
+  const [maxNotes, setMaxNotes] = useState('10');
   const [results, setResults] = useState([]);
   const [notes, setNotes] = useState([]);
   const [noteQuery, setNoteQuery] = useState('');
   const [selectedNote, setSelectedNote] = useState(null);
+  const [libraryView, setLibraryView] = useState('table');
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [exportDir, setExportDir] = useState('');
+  const [xhsSafetySettings, setXhsSafetySettings] = useState(() => loadXhsSafetySettings());
+  const [xhsSafetyTick, setXhsSafetyTick] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
-  const [qrSession, setQrSession] = useState(null);
 
   const api = getXhsApi();
   const card = `border rounded-xl ${isDark ? 'border-white/10 bg-white/5' : 'border-zinc-200 bg-white'}`;
@@ -514,27 +526,74 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false }) => {
     refreshAll();
   }, []);
 
-  const importCookie = async () => {
-    if (!cookieText.trim()) return;
-    await run(async () => {
-      const account = await api.importCookie({ platform: 'xhs', sub_type: 'pc', cookie_string: cookieText });
-      setCookieText('');
-      await refreshAll();
-      setSelectedAccountId(String(account.id));
-    }, isEnglish ? 'Cookie imported. Account status refreshed.' : 'Cookie 已导入，账号状态已刷新。');
-  };
-
-  const startQr = async () => {
-    const session = await run(() => api.startQrLogin(), isEnglish ? 'QR session created.' : '扫码登录会话已创建。');
-    if (session) setQrSession(session);
-  };
+  useEffect(() => {
+    const onSettingsChanged = (event) => setXhsSafetySettings(event.detail || loadXhsSafetySettings());
+    window.addEventListener('autopic:xhsSafetySettingsChanged', onSettingsChanged);
+    const timer = window.setInterval(() => setXhsSafetyTick(Date.now()), 30000);
+    return () => {
+      window.removeEventListener('autopic:xhsSafetySettingsChanged', onSettingsChanged);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const crawl = async () => {
+    if (!selectedPlatformIds.includes('xhs')) {
+      setError(isEnglish ? 'Select Xiaohongshu to run collection. Other selected platforms are reserved.' : '请至少选择小红书执行采集，其他已选平台为后续接入预留。');
+      return;
+    }
     await run(async () => {
-      const accountId = selectedAccountId ? Number(selectedAccountId) : undefined;
-      const payload = mode === 'search'
-        ? await api.crawlSearch({ account_id: accountId, keyword, pages: 1, max_notes: 20, fetch_comments: fetchComments, save_to_library: true })
-        : await api.crawlUrls({ account_id: accountId, urls: urlText.split(/\r?\n/).map((item) => item.trim()).filter(Boolean), fetch_comments: fetchComments, save_to_library: true });
+      const requestedMaxNotes = Number(maxNotes || 20);
+      const skippedAccounts = new Set();
+      const routePool = xhsSafetySettings.autoRouteAccounts ? accounts : accounts.filter((account) => String(account.id) === String(selectedAccountId));
+      let routed = pickRoutedAccount(routePool, selectedAccountId, xhsSafetySettings, skippedAccounts);
+      if (!routed) throw new Error(isEnglish ? 'No usable Xiaohongshu account. All accounts are cooling down, over quota, or unavailable.' : '没有可用的小红书账号：账号可能处于冷却、额度已满或状态不可用。');
+      let payload = null;
+      let lastError = null;
+      for (let attempt = 0; attempt < Math.max(1, accounts.length); attempt += 1) {
+        const accountId = Number(routed.account.id);
+        const accountKey = String(routed.account.id);
+        const safetyUsage = loadXhsSafetyUsage(accountKey);
+        const remainingDaily = Math.max(0, Number(xhsSafetySettings.dailyLimit || 200) - Number(safetyUsage.collected || 0));
+        const effectiveMaxNotes = xhsSafetySettings.enabled
+          ? Math.max(1, Math.min(requestedMaxNotes, Number(xhsSafetySettings.singleRunLimit || 20), remainingDaily))
+          : requestedMaxNotes;
+        try {
+          payload = mode === 'search'
+            ? await api.crawlSearch({
+                account_id: accountId,
+                keyword,
+                pages: Math.max(1, Math.ceil(effectiveMaxNotes / 20)),
+                max_notes: effectiveMaxNotes,
+                sort_type_choice: Number(sortTypeChoice),
+                note_type: Number(noteType),
+                note_time: Number(noteTime),
+                note_range: 0,
+                pos_distance: 0,
+                fetch_comments: fetchComments,
+                save_to_library: true
+              })
+            : await api.crawlUrls({ account_id: accountId, urls: urlText.split(/\r?\n/).map((item) => item.trim()).filter(Boolean).slice(0, xhsSafetySettings.enabled ? effectiveMaxNotes : undefined), fetch_comments: fetchComments, save_to_library: true });
+          setSelectedAccountId(String(accountId));
+          if (xhsSafetySettings.enabled) {
+            const count = (payload?.saved_items?.length ? payload.saved_items : payload?.items || []).length;
+            saveXhsSafetyUsage(accountKey, {
+              collected: Number(safetyUsage.collected || 0) + Number(count || 0),
+              lastRunAt: Date.now()
+            });
+            setXhsSafetyTick(Date.now());
+          }
+          break;
+        } catch (error) {
+          lastError = error;
+          const message = error?.message || String(error);
+          if (!isRoutableXhsError(message)) throw error;
+          skippedAccounts.add(String(accountId));
+          saveXhsSafetyUsage(accountKey, { lastRunAt: Date.now(), blockedReason: message });
+          routed = xhsSafetySettings.autoRouteAccounts ? pickRoutedAccount(routePool, selectedAccountId, xhsSafetySettings, skippedAccounts) : null;
+          if (!routed) break;
+        }
+      }
+      if (!payload) throw lastError || new Error(isEnglish ? 'No usable account remained after routing.' : '自动切换后仍没有可用账号。');
       const items = payload.saved_items?.length ? payload.saved_items : payload.items || [];
       setResults(items);
       await refreshAll();
@@ -549,19 +608,75 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false }) => {
   const exportSelected = async () => {
     const ids = notes.map((note) => note.id);
     if (!ids.length) return;
-    await run(() => api.exportNotes({ note_ids: ids, format: 'json' }), isEnglish ? 'Library exported as JSON.' : '内容库已导出为 JSON。');
+    const payload = await run(() => api.exportNotes({ note_ids: ids, format: exportFormat, export_dir: exportDir.trim() || undefined }));
+    if (payload?.file_path) setStatus(isEnglish ? `Exported to ${payload.file_path}` : `已导出到 ${payload.file_path}`);
   };
+
+  const platformMeta = [
+    {
+      id: 'xhs',
+      name: isEnglish ? 'Xiaohongshu' : '小红书',
+      status: service?.ok ? (accounts.length ? (isEnglish ? 'Ready' : '可采集') : (isEnglish ? 'Needs account' : '需授权')) : (isEnglish ? 'Backend offline' : '后端离线'),
+      tone: service?.ok && accounts.length ? 'ready' : 'warn',
+      supported: true
+    },
+    { id: 'douyin', name: isEnglish ? 'Douyin' : '抖音', status: isEnglish ? 'Reserved' : '待接入', tone: 'later', supported: false },
+    { id: 'bilibili', name: isEnglish ? 'Bilibili' : 'B站', status: isEnglish ? 'Needs connector' : '待接入', tone: 'later', supported: false },
+    { id: 'other', name: isEnglish ? 'Other platforms' : '其他平台', status: isEnglish ? 'Reserved' : '待接入', tone: 'later', supported: false }
+  ];
+  const workspaceTab = collectionSubtab === 'library' ? 'library' : collectionSubtab === 'accounts' ? 'accounts' : 'tasks';
+  const selectedPlatforms = platformMeta.filter((item) => selectedPlatformIds.includes(item.id));
+  const hasRunnablePlatform = selectedPlatforms.some((item) => item.supported);
+  const reservedPlatforms = selectedPlatforms.filter((item) => !item.supported);
+  const platformSummary = selectedPlatforms.length ? selectedPlatforms.map((item) => item.name).join('、') : (isEnglish ? 'None selected' : '未选择');
+  const pageTitle = workspaceTab === 'library'
+    ? (isEnglish ? 'Material Library' : '素材库')
+    : workspaceTab === 'accounts'
+      ? (isEnglish ? 'Platform Status' : '平台状态')
+      : (isEnglish ? 'Collection' : '采集');
+  const sortOptions = [
+    { value: '0', zh: '综合排序', en: 'General' },
+    { value: '1', zh: '最新', en: 'Latest' },
+    { value: '2', zh: '最多点赞', en: 'Most liked' },
+    { value: '3', zh: '最多评论', en: 'Most comments' },
+    { value: '4', zh: '最多收藏', en: 'Most saved' }
+  ];
+  const typeOptions = [
+    { value: '0', zh: '不限类型', en: 'Any type' },
+    { value: '1', zh: '视频笔记', en: 'Video notes' },
+    { value: '2', zh: '普通笔记', en: 'Normal notes' }
+  ];
+  const timeOptions = [
+    { value: '0', zh: '不限时间', en: 'Any time' },
+    { value: '1', zh: '一天内', en: 'Last day' },
+    { value: '2', zh: '一周内', en: 'Last week' },
+    { value: '3', zh: '半年内', en: 'Last 6 months' }
+  ];
+  const toSelectOptions = (items) => items.map((option) => ({ value: option.value, label: isEnglish ? option.en : option.zh }));
+  const accountOptions = accounts.map((account) => ({
+    value: String(account.id),
+    label: `${account.nickname || `Account ${account.id}`} · ${account.status}`
+  }));
+  const activeSafetyUsage = loadXhsSafetyUsage(selectedAccountId || 'default');
+  const safetyRemaining = Math.max(0, Number(xhsSafetySettings.dailyLimit || 200) - Number(activeSafetyUsage.collected || 0));
+  const safetyWaitMs = Number(xhsSafetySettings.minIntervalMinutes || 3) * 60 * 1000 - (xhsSafetyTick - Number(activeSafetyUsage.lastRunAt || 0));
+  const safetyCooldownMinutes = activeSafetyUsage.lastRunAt && safetyWaitMs > 0 ? Math.ceil(safetyWaitMs / 60000) : 0;
+  const safetySummary = xhsSafetySettings.enabled
+    ? (isEnglish
+        ? `Safe mode on · ${activeSafetyUsage.collected || 0}/${xhsSafetySettings.dailyLimit} today · ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} min interval${xhsSafetySettings.autoRouteAccounts ? ' · auto routing' : ''}`
+        : `安全采集已开启 · 今日 ${activeSafetyUsage.collected || 0}/${xhsSafetySettings.dailyLimit} · 建议 ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} 分钟/次${xhsSafetySettings.autoRouteAccounts ? ' · 自动切号' : ''}`)
+    : (isEnglish ? 'Safe mode off' : '安全采集已关闭');
 
   return (
     <div className="space-y-6 animate-in fade-in">
       <header className={`border-b pb-5 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className={`text-2xl font-semibold tracking-tight ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Xiaohongshu Collection Network' : '小红书采集与内容库'}</h2>
-            <p className={`text-sm mt-2 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Collect notes, comments, assets, and manage reusable inspiration locally.' : '接入本地小红书 API，采集笔记、评论和素材，并沉淀到本地内容库。'}</p>
+            <h2 className={`text-2xl font-semibold tracking-tight ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{pageTitle}</h2>
+            <p className={`text-sm mt-2 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Collect platform content, manage materials, and check platform availability.' : '执行平台采集、管理素材库，并查看平台可用状态。'}</p>
           </div>
-          <div className={`rounded-full border px-3 py-1 text-xs ${service?.ok ? 'border-emerald-300 text-emerald-600 bg-emerald-50' : isDark ? 'border-white/10 text-zinc-400' : 'border-zinc-200 text-zinc-500'}`}>
-            {service?.ok ? (isEnglish ? 'XHS backend online' : 'XHS 后端在线') : (isEnglish ? 'Checking backend...' : '正在检查后端...')}
+          <div className={`shrink-0 rounded-full border px-3 py-1 text-xs ${service?.ok ? 'border-emerald-300 text-emerald-600 bg-emerald-50' : isDark ? 'border-white/10 text-zinc-400' : 'border-zinc-200 text-zinc-500'}`}>
+            {service?.ok ? (isEnglish ? 'Collection backend online' : '采集后端在线') : (isEnglish ? 'Checking backend...' : '正在检查后端...')}
           </div>
         </div>
       </header>
@@ -572,57 +687,101 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false }) => {
         </div>
       )}
 
-      <section className={`${card} p-5 space-y-4`}>
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <h3 className={`text-xs font-semibold uppercase tracking-wider ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Authorized accounts' : '授权账号'}</h3>
-            <p className="mt-1 text-xs text-zinc-500">{isEnglish ? 'Import PC cookies or create a QR login session from the embedded backend.' : '支持 PC Cookie 导入，也可发起参考后端的扫码登录会话。'}</p>
-          </div>
-          <button className={ghostButton} onClick={refreshAll} disabled={busy}><Icon name="refresh" className="w-4 h-4" />{isEnglish ? 'Refresh' : '刷新'}</button>
-        </div>
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
-          <textarea value={cookieText} onChange={(event) => setCookieText(event.target.value)} className={`${input} min-h-20 resize-y`} placeholder={isEnglish ? 'Paste Xiaohongshu PC cookie string here' : '粘贴小红书 PC Cookie 字符串'} />
-          <button className={button} onClick={importCookie} disabled={busy || !cookieText.trim()}><Icon name="database" className="w-4 h-4" />{isEnglish ? 'Import cookie' : '导入 Cookie'}</button>
-          <button className={ghostButton} onClick={startQr} disabled={busy}><Icon name="layout" className="w-4 h-4" />{isEnglish ? 'QR login' : '扫码登录'}</button>
-        </div>
-        {qrSession && (
-          <div className={`rounded-lg border p-3 text-xs ${isDark ? 'border-white/10 bg-black/20 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>
-            <div className="font-medium">{isEnglish ? 'QR URL' : '扫码链接'}</div>
-            <div className="mt-1 break-all font-mono">{qrSession.qr_url}</div>
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {accounts.map((account) => (
-            <button key={account.id} onClick={() => setSelectedAccountId(String(account.id))} className={`rounded-lg border px-3 py-2 text-left text-sm transition-colors ${String(account.id) === selectedAccountId ? isDark ? 'border-white bg-white text-zinc-950' : 'border-zinc-900 bg-zinc-900 text-white' : isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>
-              <span className="block font-medium">{account.nickname || `Account ${account.id}`}</span>
-              <span className="block text-xs opacity-70">{account.status}{account.status_message ? ` · ${account.status_message}` : ''}</span>
-            </button>
-          ))}
-          {!accounts.length && <span className="text-sm text-zinc-500">{isEnglish ? 'No account yet.' : '暂无账号，请先导入 Cookie。'}</span>}
-        </div>
-      </section>
+      {workspaceTab === 'tasks' && (
+        <section className={`${card} overflow-visible p-3 shadow-sm ${isDark ? 'shadow-black/20' : 'shadow-zinc-200/60'}`}>
+          <div className={`grid gap-2 rounded-xl p-2 lg:grid-cols-[210px_176px_minmax(0,1fr)_auto] lg:items-center ${isDark ? 'bg-white/5' : 'bg-zinc-50/80'}`}>
+            <div className="relative">
+                <button
+                  onClick={() => setShowPlatformMenu((value) => !value)}
+                  className={`flex h-12 w-full items-center justify-between rounded-lg border px-3 text-left text-sm shadow-sm ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`}
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[10px] leading-none text-zinc-400">{isEnglish ? 'Platform' : '平台'}</span>
+                    <span className="mt-1 block truncate">{platformSummary}</span>
+                  </span>
+                  <Icon name="chevronDown" className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${showPlatformMenu ? 'rotate-180' : ''}`} />
+                </button>
+                {showPlatformMenu && (
+                  <div className={`absolute left-0 right-0 top-full z-30 mt-2 rounded-xl border p-2 shadow-xl ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100 shadow-black/40' : 'border-zinc-200 bg-white text-zinc-900'}`}>
+                    {platformMeta.map((item) => (
+                      <button
+                        key={item.id}
+                        onClick={() => setSelectedPlatformIds((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm ${selectedPlatformIds.includes(item.id) ? isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900' : isDark ? 'text-zinc-400 hover:bg-white/10' : 'text-zinc-600 hover:bg-zinc-50'}`}
+                      >
+                        <span>{item.name}</span>
+                        {selectedPlatformIds.includes(item.id) && <Icon name="check" className="h-4 w-4" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+            </div>
 
-      <section className={`${card} p-5 space-y-4`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => setMode('search')} className={`${mode === 'search' ? button : ghostButton}`}>{isEnglish ? 'Keyword search' : '关键词采集'}</button>
-          <button onClick={() => setMode('urls')} className={`${mode === 'urls' ? button : ghostButton}`}>{isEnglish ? 'Note URLs' : '链接采集'}</button>
-          <label className={`ml-auto flex items-center gap-2 text-sm ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>
-            <input type="checkbox" checked={fetchComments} onChange={(event) => setFetchComments(event.target.checked)} className="accent-zinc-900" />
-            {isEnglish ? 'Fetch comments' : '抓取评论'}
-          </label>
-        </div>
-        {mode === 'search' ? (
-          <input value={keyword} onChange={(event) => setKeyword(event.target.value)} className={input} placeholder={isEnglish ? 'Keyword, e.g. workplace burnout' : '关键词，例如：职场内卷'} />
-        ) : (
-          <textarea value={urlText} onChange={(event) => setUrlText(event.target.value)} className={`${input} min-h-24 resize-y font-mono text-xs`} placeholder={isEnglish ? 'One Xiaohongshu note URL per line' : '每行一个小红书笔记链接'} />
-        )}
-        <button className={button} onClick={crawl} disabled={busy || !selectedAccountId || (mode === 'search' ? !keyword.trim() : !urlText.trim())}>
-          {busy ? <Icon name="loader" className="w-4 h-4" animate /> : <Icon name="search" className="w-4 h-4" />}
-          {busy ? (isEnglish ? 'Collecting...' : '采集中...') : (isEnglish ? 'Run collection' : '执行采集')}
-        </button>
-      </section>
+            <div>
+              <div className={`grid h-12 grid-cols-2 gap-1 rounded-lg border p-1 shadow-sm ${isDark ? 'border-white/10 bg-zinc-950' : 'border-zinc-200 bg-white'}`}>
+                <button onClick={() => setMode('search')} className={`rounded-md px-3 text-sm font-medium transition-colors ${mode === 'search' ? isDark ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-50'}`}>{isEnglish ? 'Keyword' : '关键词'}</button>
+                <button onClick={() => setMode('urls')} className={`rounded-md px-3 text-sm font-medium transition-colors ${mode === 'urls' ? isDark ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-50'}`}>{isEnglish ? 'Links' : '链接'}</button>
+              </div>
+            </div>
 
-      {results.length > 0 && (
+            <div>
+              {mode === 'search' ? (
+                <input value={keyword} onChange={(event) => setKeyword(event.target.value)} className={`${input} h-12 shadow-sm`} placeholder={isEnglish ? 'Enter keyword, e.g. workplace burnout' : '输入关键词，例如：职场内卷'} />
+              ) : (
+                <textarea value={urlText} onChange={(event) => setUrlText(event.target.value)} className={`${input} h-12 resize-none py-3 leading-5 shadow-sm focus:h-24 focus:resize-y`} placeholder={isEnglish ? 'Paste note links. Press Enter for multiple lines.' : '粘贴笔记链接，回车可输入多行'} />
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <button className={`${button} h-12 min-w-32 shadow-sm`} onClick={crawl} disabled={busy || !hasRunnablePlatform || !selectedAccountId || (mode === 'search' ? !keyword.trim() : !urlText.trim())}>
+                {busy ? <Icon name="loader" className="w-4 h-4" animate /> : <Icon name="search" className="w-4 h-4" />}
+                {busy ? (isEnglish ? 'Collecting' : '采集中') : (isEnglish ? 'Collect' : '开始采集')}
+              </button>
+            </div>
+          </div>
+
+          <div className={`mt-2 flex flex-wrap items-center justify-between gap-2 px-2 text-xs ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>{hasRunnablePlatform ? (isEnglish ? 'Ready' : '可执行') : (isEnglish ? 'Select Xiaohongshu' : '请选择小红书')}</span>
+              <span className={`rounded-full border px-2.5 py-1 ${xhsSafetySettings.enabled ? isDark ? 'border-emerald-400/20 bg-emerald-400/10 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-700' : isDark ? 'border-white/10 bg-white/5 text-zinc-400' : 'border-zinc-200 bg-zinc-50 text-zinc-500'}`}>
+                {safetySummary}{safetyCooldownMinutes ? (isEnglish ? ` · cooldown ${safetyCooldownMinutes}m` : ` · 冷却 ${safetyCooldownMinutes} 分钟`) : ''}
+              </span>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="checkbox" checked={fetchComments} onChange={(event) => setFetchComments(event.target.checked)} className="accent-zinc-900" />
+                {isEnglish ? 'Comments' : '评论'}
+              </label>
+              {mode === 'search' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-32">
+                    <SelectBox options={toSelectOptions(sortOptions)} value={sortTypeChoice} onChange={setSortTypeChoice} isDark={isDark} />
+                  </div>
+                  <div className="w-32">
+                    <SelectBox options={toSelectOptions(typeOptions)} value={noteType} onChange={setNoteType} isDark={isDark} />
+                  </div>
+                  <div className="w-32">
+                    <SelectBox options={toSelectOptions(timeOptions)} value={noteTime} onChange={setNoteTime} isDark={isDark} />
+                  </div>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>{isEnglish ? 'Limit' : '条数'}</span>
+                    <input value={maxNotes} onChange={(event) => setMaxNotes(event.target.value.replace(/\D/g, '').slice(0, 3))} className={`h-9 w-16 rounded-md border px-2 text-xs outline-none ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-700'}`} />
+                  </label>
+                </div>
+              )}
+              {reservedPlatforms.length > 0 && <span>{isEnglish ? `Reserved: ${reservedPlatforms.map((item) => item.name).join(', ')}` : `预留：${reservedPlatforms.map((item) => item.name).join('、')}`}</span>}
+              {xhsSafetySettings.enabled && <span>{isEnglish ? `Remaining safe quota: ${safetyRemaining}` : `安全剩余额度：${safetyRemaining}`}</span>}
+            </div>
+            {accounts.length ? (
+              <div className="w-64 max-w-full">
+                <SelectBox options={accountOptions} value={selectedAccountId} onChange={setSelectedAccountId} isDark={isDark} />
+              </div>
+            ) : (
+              <button className="font-medium text-[var(--accent)]" onClick={() => onOpenSettings('social')}>{isEnglish ? 'Authorize account' : '去授权账号'}</button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === 'tasks' && results.length > 0 && (
         <section className={`${card} overflow-hidden`}>
           <div className={`border-b px-5 py-3 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
             <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? `Collection results (${results.length})` : `本次采集结果（${results.length}）`}</h3>
@@ -631,58 +790,68 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false }) => {
         </section>
       )}
 
-      <section className={`${card} overflow-hidden`}>
-        <div className={`flex flex-col gap-3 border-b px-5 py-4 lg:flex-row lg:items-center lg:justify-between ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+      {workspaceTab === 'library' && <section className={`${card} overflow-hidden`}>
+        <div className={`flex flex-wrap items-center gap-3 border-b px-5 py-4 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
           <div>
-            <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? `Content library (${notes.length})` : `内容库（${notes.length}）`}</h3>
-            <p className="mt-1 text-xs text-zinc-500">{isEnglish ? 'Search saved XHS notes and open comments/assets.' : '搜索已保存的小红书笔记，并查看评论与素材。'}</p>
+            <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? `Material library (${notes.length})` : `素材库（${notes.length}）`}</h3>
           </div>
-          <div className="flex gap-2">
-            <input value={noteQuery} onChange={(event) => setNoteQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && refreshAll()} className={input} placeholder={isEnglish ? 'Search library' : '搜索内容库'} />
-            <button className={ghostButton} onClick={refreshAll}>{isEnglish ? 'Search' : '搜索'}</button>
-            <button className={ghostButton} onClick={exportSelected}>{isEnglish ? 'Export' : '导出'}</button>
+          <input value={noteQuery} onChange={(event) => setNoteQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && refreshAll()} className={`${input} h-10 flex-1 min-w-56`} placeholder={isEnglish ? 'Search library' : '搜索内容库'} />
+          <div className="w-24">
+              <SelectBox options={[{ value: 'csv', label: 'CSV' }, { value: 'json', label: 'JSON' }]} value={exportFormat} onChange={setExportFormat} isDark={isDark} />
           </div>
+          <input value={exportDir} onChange={(event) => setExportDir(event.target.value)} className={`${input} h-10 w-52`} placeholder={isEnglish ? 'Export folder' : '保存目录'} />
+          <div className={`grid h-10 grid-cols-2 rounded-md border p-1 ${isDark ? 'border-white/10 bg-zinc-950' : 'border-zinc-200 bg-zinc-50'}`}>
+            <button onClick={() => setLibraryView('table')} className={`rounded px-3 text-xs font-medium ${libraryView === 'table' ? isDark ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-white' : 'text-zinc-500'}`}>{isEnglish ? 'Table' : '表格'}</button>
+            <button onClick={() => setLibraryView('cards')} className={`rounded px-3 text-xs font-medium ${libraryView === 'cards' ? isDark ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-white' : 'text-zinc-500'}`}>{isEnglish ? 'Cards' : '卡片'}</button>
+          </div>
+          <button className={`${ghostButton} h-10`} onClick={refreshAll}>{isEnglish ? 'Search' : '搜索'}</button>
+          <button className={`${ghostButton} h-10`} onClick={exportSelected}>{isEnglish ? 'Export' : '导出'}</button>
         </div>
-        <XhsNoteTable notes={notes} isDark={isDark} onOpen={openNote} />
-      </section>
+        {libraryView === 'table'
+          ? <XhsNoteTable notes={notes} isDark={isDark} onOpen={openNote} />
+          : <XhsNoteCards notes={notes} isDark={isDark} onOpen={openNote} />}
+      </section>}
 
-      {selectedNote && (
-        <section className={`${card} p-5`}>
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <h3 className={`truncate text-lg font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{selectedNote.title || selectedNote.note_id}</h3>
-              <p className="mt-1 text-xs text-zinc-500">{selectedNote.author_name} · {selectedNote.note_url}</p>
+      {workspaceTab === 'accounts' && (
+        <section className={`${card} p-5 space-y-4`}>
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Platform account status' : '平台账号状态'}</h3>
+              <p className="mt-1 text-xs text-zinc-500">{isEnglish ? 'This page is read-only. Authorize or update accounts from Settings.' : '这里仅展示可用性，登录授权与账号维护统一放在设置页。'}</p>
             </div>
-            <button className={ghostButton} onClick={() => setSelectedNote(null)}>{isEnglish ? 'Close' : '关闭'}</button>
+            <div className="flex gap-2">
+              <button className={ghostButton} onClick={refreshAll} disabled={busy}><Icon name="refresh" className="w-4 h-4" />{isEnglish ? 'Refresh' : '刷新'}</button>
+              <button className={button} onClick={() => onOpenSettings('social')}>{isEnglish ? 'Open settings' : '去设置授权'}</button>
+            </div>
           </div>
-          <p className={`mt-4 whitespace-pre-wrap text-sm leading-6 ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>{selectedNote.content || 'No content'}</p>
-          <div className="mt-5 grid gap-4 lg:grid-cols-2">
-            <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">{isEnglish ? 'Assets' : '素材'}</h4>
-              <div className="grid grid-cols-2 gap-2">
-                {(selectedNote.assets || []).map((asset) => (
-                  <div key={asset.id} className={`rounded-lg border p-2 text-xs ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
-                    <div className="font-medium">{asset.asset_type}</div>
-                    <div className="mt-1 truncate text-zinc-500">{asset.url}</div>
-                  </div>
-                ))}
-                {!(selectedNote.assets || []).length && <span className="text-sm text-zinc-500">{isEnglish ? 'No assets.' : '暂无素材。'}</span>}
+          <div className="grid gap-3 md:grid-cols-3">
+            {platformMeta.map((item) => (
+              <div key={item.id} className={`rounded-xl border p-4 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-zinc-50'}`}>
+                <div className="flex items-center justify-between">
+                  <span className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{item.name}</span>
+                  <span className={`rounded-full border px-2 py-0.5 text-[11px] ${item.tone === 'ready' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : item.tone === 'warn' ? 'border-amber-200 bg-amber-50 text-amber-700' : isDark ? 'border-white/10 text-zinc-400' : 'border-zinc-200 bg-white text-zinc-500'}`}>{item.status}</span>
+                </div>
+                <p className="mt-2 text-xs text-zinc-500">{item.id === 'xhs' ? `${accounts.length} ${isEnglish ? 'account(s)' : '个账号'}` : (isEnglish ? 'Connector placeholder' : '连接器预留')}</p>
               </div>
-            </div>
-            <div>
-              <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">{isEnglish ? 'Comments' : '评论'}</h4>
-              <div className="max-h-72 space-y-2 overflow-y-auto">
-                {(selectedNote.comments || []).slice(0, 80).map((comment) => (
-                  <div key={comment.id} className={`rounded-lg border p-3 text-sm ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-zinc-50'}`}>
-                    <div className="text-xs font-medium text-zinc-500">{comment.user_name || 'User'} · {comment.like_count || 0} likes</div>
-                    <div className={isDark ? 'text-zinc-300' : 'text-zinc-700'}>{comment.content}</div>
-                  </div>
-                ))}
-                {!(selectedNote.comments || []).length && <span className="text-sm text-zinc-500">{isEnglish ? 'No comments saved.' : '暂无评论。'}</span>}
+            ))}
+          </div>
+          <div className="space-y-2">
+            {accounts.map((account) => (
+              <div key={account.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-white'}`}>
+                <div>
+                  <span className={`block text-sm font-medium ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{account.nickname || `Account ${account.id}`}</span>
+                  <span className="block text-xs text-zinc-500">{account.sub_type} · {account.status}{account.status_message ? ` · ${account.status_message}` : ''}</span>
+                </div>
+                <span className="text-xs text-zinc-500">{isEnglish ? 'Managed in Settings' : '设置页管理'}</span>
               </div>
-            </div>
+            ))}
+            {!accounts.length && <div className="text-sm text-zinc-500">{isEnglish ? 'No Xiaohongshu account authorized.' : '尚未授权小红书账号。'}</div>}
           </div>
         </section>
+      )}
+
+      {(workspaceTab === 'library' || workspaceTab === 'tasks') && selectedNote && (
+        <XhsNoteViewer note={selectedNote} isDark={isDark} isEnglish={isEnglish} onClose={() => setSelectedNote(null)} />
       )}
     </div>
   );
@@ -705,7 +874,7 @@ const XhsNoteTable = ({ notes, isDark, onOpen }) => (
           <tr key={note.id || note.note_id} className={isDark ? 'hover:bg-white/10' : 'hover:bg-zinc-50'}>
             <td className="max-w-[260px] truncate px-5 py-3 font-medium">{note.title || note.note_id}</td>
             <td className="px-5 py-3 text-zinc-500">{note.author_name || '-'}</td>
-            <td className="px-5 py-3 font-mono text-xs text-zinc-500">{note.likes || 0} 赞 / {note.comments || 0} 评 / {note.collects || 0} 藏</td>
+            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-zinc-500">{note.likes || 0} 赞 / {getXhsCommentCount(note)} 评 / {note.collects || 0} 藏</td>
             <td className="max-w-[260px] truncate px-5 py-3 font-mono text-xs text-zinc-500">{note.note_url || '-'}</td>
             <td className="px-5 py-3 text-right">
               <button onClick={() => onOpen(note.id)} className="text-xs font-medium text-blue-600 hover:text-blue-800">查看</button>
@@ -722,24 +891,96 @@ const XhsNoteTable = ({ notes, isDark, onOpen }) => (
   </div>
 );
 
-export const DashboardMode = ({ language = 'zh-CN', theme = 'light' }) => {
+const XhsNoteCards = ({ notes, isDark, onOpen }) => (
+  <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">
+    {notes.map((note) => (
+      <article key={note.id || note.note_id} className={`overflow-hidden rounded-xl border ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-white shadow-sm'}`}>
+        <div className={`aspect-[4/5] ${isDark ? 'bg-zinc-900' : 'bg-zinc-100'}`}>
+          {note.cover_url ? (
+            <img src={getXhsImageSrc(note.cover_url)} alt={note.title || note.note_id} className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-zinc-500">无封面</div>
+          )}
+        </div>
+        <div className="space-y-2 p-3">
+          <h3 className={`line-clamp-2 min-h-10 text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{note.title || note.note_id}</h3>
+          <p className="truncate text-xs text-zinc-500">{note.author_name || '-'}</p>
+          <div className="flex items-center gap-3 text-xs text-zinc-500">
+            <span>{note.likes || 0} 赞</span>
+            <span>{note.collects || 0} 藏</span>
+            <span>{getXhsCommentCount(note)} 评</span>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => onOpen(note.id)} className={`rounded-md border px-3 py-1.5 text-xs font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>查看</button>
+            {note.note_url && <a href={note.note_url} target="_blank" rel="noreferrer" className={`rounded-md border px-3 py-1.5 text-xs font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>原文</a>}
+          </div>
+        </div>
+      </article>
+    ))}
+    {!notes.length && <div className="col-span-full py-10 text-center text-sm text-zinc-500">暂无数据</div>}
+  </div>
+);
+
+function pickRoutedAccount(accounts, preferredId, safetySettings, skippedAccounts = new Set()) {
+  const ordered = [
+    ...accounts.filter((account) => String(account.id) === String(preferredId)),
+    ...accounts.filter((account) => String(account.id) !== String(preferredId))
+  ];
+  const now = Date.now();
+  for (const account of ordered) {
+    if (!account || skippedAccounts.has(String(account.id))) continue;
+    if (account.status && !['active', 'unknown'].includes(account.status)) continue;
+    if (!safetySettings.enabled) return { account, usage: loadXhsSafetyUsage(String(account.id)), reason: '' };
+    const usage = loadXhsSafetyUsage(String(account.id));
+    const remaining = Number(safetySettings.dailyLimit || 200) - Number(usage.collected || 0);
+    const waitMs = Number(safetySettings.minIntervalMinutes || 3) * 60 * 1000 - (now - Number(usage.lastRunAt || 0));
+    if (remaining > 0 && (!usage.lastRunAt || waitMs <= 0)) return { account, usage, reason: '' };
+  }
+  return null;
+}
+
+function isRoutableXhsError(message) {
+  const text = String(message || '').toLowerCase();
+  return [
+    '471',
+    '访问频繁',
+    '频繁',
+    '风控',
+    'rate',
+    'too frequent',
+    'cookie',
+    'login',
+    'expired',
+    '未通过',
+    '账号'
+  ].some((pattern) => text.includes(pattern.toLowerCase()));
+}
+
+export const DashboardMode = ({ language = 'zh-CN', theme = 'light', onOpenSettings = () => {} }) => {
   const [activeTab, setActiveTab] = useState('perception');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+  const [collectionSubtabsCollapsed, setCollectionSubtabsCollapsed] = useState(true);
+  const [collectionSubtab, setCollectionSubtab] = useState('collect');
   const isEnglish = language.startsWith('en');
   const isDark = theme === 'dark';
 
   const menuItems = [
-    { id: 'perception', label: isEnglish ? 'Collection' : '采集感知', icon: 'database' },
+    { id: 'perception', label: isEnglish ? 'Collection & materials' : '采集和素材', icon: 'database' },
     { id: 'insight', label: isEnglish ? 'Insights' : '分析与选题', icon: 'trending' },
     { id: 'creation', label: isEnglish ? 'Creation' : '内容生成', icon: 'video' },
     { id: 'engage', label: isEnglish ? 'Engagement' : '监控与互动', icon: 'monitor' },
     { id: 'report', label: isEnglish ? 'Report' : '复盘报告', icon: 'report' },
   ];
+  const collectionSubtabs = [
+    { id: 'collect', label: isEnglish ? 'Collection' : '采集', icon: 'search' },
+    { id: 'library', label: isEnglish ? 'Materials' : '素材库', icon: 'database' },
+    { id: 'accounts', label: isEnglish ? 'Platform status' : '平台状态', icon: 'shield' },
+  ];
 
   return (
     <div className={`dashboard-panel ${isDark ? 'dashboard-panel-dark' : ''} flex h-[calc(100vh-64px)] ${isDark ? 'bg-[#09090b] text-zinc-100' : 'bg-zinc-50/50 text-zinc-900'}`}>
       <div className={`${sidebarCollapsed ? 'w-16' : 'w-52 max-sm:w-16'} border-r flex flex-col shrink-0 shadow-[1px_0_10px_rgba(0,0,0,0.02)] z-10 transition-[width] duration-300 ease-out ${isDark ? 'bg-zinc-950 border-white/10' : 'bg-white border-zinc-200'}`}>
-        <nav className="flex-1 px-3 py-4 space-y-1">
+        <nav className="flex-1 overflow-hidden px-3 py-4 space-y-1">
           <div className={`flex items-start justify-between gap-2 mb-4 ${sidebarCollapsed ? 'justify-center' : ''}`}>
             {!sidebarCollapsed && (
               <div className="sidebar-label text-[10px] font-bold text-zinc-400 uppercase tracking-widest max-sm:hidden">{isEnglish ? 'Content Hub' : '内容中枢'}</div>
@@ -753,25 +994,51 @@ export const DashboardMode = ({ language = 'zh-CN', theme = 'light' }) => {
             </button>
           </div>
           {menuItems.map(item => (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3 max-sm:justify-center max-sm:px-0'} py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-                activeTab === item.id 
-                  ? isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'
-                  : isDark ? 'text-zinc-500 hover:bg-white/10 hover:text-zinc-100' : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'
-              }`}
-              title={item.label}
-            >
-              <Icon name={item.icon} className="w-4 h-4" />
-              {!sidebarCollapsed && <span className="sidebar-label max-sm:hidden">{item.label}</span>}
-            </button>
+            <div key={item.id}>
+              <button
+                onClick={() => {
+                  setActiveTab(item.id);
+                  if (item.id === 'perception' && !sidebarCollapsed) setCollectionSubtabsCollapsed((value) => !value);
+                }}
+                className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3 max-sm:justify-center max-sm:px-0'} py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
+                  activeTab === item.id
+                    ? isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'
+                    : isDark ? 'text-zinc-500 hover:bg-white/10 hover:text-zinc-100' : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'
+                }`}
+                title={item.label}
+              >
+                <Icon name={item.icon} className="w-4 h-4" />
+                {!sidebarCollapsed && <span className="sidebar-label max-sm:hidden flex-1 text-left">{item.label}</span>}
+                {!sidebarCollapsed && item.id === 'perception' && activeTab === 'perception' && (
+                  <Icon name="chevronDown" className={`w-3.5 h-3.5 transition-transform ${collectionSubtabsCollapsed ? '-rotate-90' : ''}`} />
+                )}
+              </button>
+              {item.id === 'perception' && activeTab === 'perception' && !sidebarCollapsed && !collectionSubtabsCollapsed && (
+                <div className={`${sidebarCollapsed ? 'mt-2 space-y-1' : 'ml-4 mt-2 space-y-1 border-l pl-2'} ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+                  {collectionSubtabs.map((subtab) => (
+                    <button
+                      key={subtab.id}
+                      onClick={() => setCollectionSubtab(subtab.id)}
+                      className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0' : 'gap-2 px-2'} rounded-md py-2 text-xs font-medium transition-all ${
+                        collectionSubtab === subtab.id
+                          ? isDark ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-white'
+                          : isDark ? 'text-zinc-500 hover:bg-white/10 hover:text-zinc-100' : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'
+                      }`}
+                      title={subtab.label}
+                    >
+                      <Icon name={subtab.icon} className="w-3.5 h-3.5" />
+                      {!sidebarCollapsed && <span className="sidebar-label max-sm:hidden">{subtab.label}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           ))}
         </nav>
       </div>
       <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-12">
         <div key={activeTab} className="tab-view max-w-6xl mx-auto h-full">
-          {activeTab === 'perception' && <XhsCollectionTab isEnglish={isEnglish} isDark={isDark} />}
+          {activeTab === 'perception' && <XhsCollectionTab isEnglish={isEnglish} isDark={isDark} onOpenSettings={onOpenSettings} collectionSubtab={collectionSubtab} />}
           {activeTab === 'insight' && <InsightTab />}
           {activeTab === 'creation' && <CreationTab />}
           {activeTab === 'engage' && <EngageTab isDark={isDark} />}

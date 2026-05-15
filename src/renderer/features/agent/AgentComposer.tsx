@@ -135,7 +135,7 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
   };
 
   return (
-      <div className={`pb-8 pt-4 shrink-0 px-4 sm:px-8 border-t transition-colors ${isDark ? 'bg-[#09090b] border-white/10' : 'bg-zinc-50 border-zinc-100'}`}>
+      <div className={`pb-3 pt-3 shrink-0 px-4 sm:px-8 border-t backdrop-blur-xl transition-colors ${isDark ? 'bg-[#09090b]/78 border-white/10' : 'bg-zinc-50/70 border-white/60'}`}>
         <div className="max-w-5xl mx-auto relative">
           <input
             ref={fileInputRef}
@@ -270,8 +270,8 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
             </div>
           )}
 
-          <div className={`relative rounded-[28px] border p-4 transition-all duration-300 shadow-sm ${
-            isDark ? 'bg-zinc-950/95 border-white/10 shadow-black/30 focus-within:border-[var(--accent)]' : 'bg-white border-zinc-200 focus-within:border-[var(--accent-border)]'
+          <div className={`relative rounded-3xl border p-3 transition-all duration-300 shadow-sm backdrop-blur-2xl ${
+            isDark ? 'bg-zinc-950/80 border-white/10 shadow-black/30 focus-within:border-[var(--accent)]' : 'bg-white/70 border-white/70 focus-within:border-[var(--accent-border)]'
           }`}>
             <div className="relative">
               {attachments.length > 0 && (
@@ -291,9 +291,9 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
                   ))}
                 </div>
               )}
-              <div className="flex items-start gap-4 min-h-[132px]">
-                <div className={`mt-1 w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${isDark ? 'bg-white/5 border-white/10 text-[var(--accent)]' : 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'}`}>
-                  <Icon name="sparkles" className="w-5 h-5" />
+              <div className="flex items-start gap-3 min-h-[78px]">
+                <div className={`mt-1 w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 border ${isDark ? 'bg-white/5 border-white/10 text-[var(--accent)]' : 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]'}`}>
+                  <Icon name="sparkles" className="w-4 h-4" />
                 </div>
                 <textarea
                   value={input}
@@ -305,13 +305,13 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
                     }
                   }}
                   placeholder={isEnglish ? 'Ask Aiden to research, plan, create, or continue with the uploaded files...' : '要求后续变更，或让 Aiden 采集、分析、生成内容...'}
-                  rows={3}
-                  className={`flex-1 min-h-[116px] resize-none bg-transparent pt-2 pr-3 text-[15px] leading-7 focus:outline-none ${
+                  rows={2}
+                  className={`flex-1 min-h-[74px] resize-none bg-transparent pt-2 pr-3 text-[15px] leading-6 focus:outline-none ${
                     isDark ? 'text-zinc-100 placeholder:text-zinc-600' : 'text-zinc-900 placeholder:text-zinc-400'
                   }`}
                 />
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <div className="flex flex-wrap items-center gap-3 min-w-0">
                   <button 
                     data-menu-trigger
@@ -346,13 +346,13 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-3 min-w-0">
-                  <button className={`px-3 py-1.5 rounded-xl text-sm font-medium ${isDark ? 'bg-white/10 text-zinc-200' : 'bg-zinc-100 text-zinc-600'}`}>{tierLabel}</button>
+                  <button className={`px-3 py-1.5 rounded-xl text-sm font-medium ${isDark ? 'bg-white/10 text-zinc-200' : 'bg-white/70 text-zinc-600'}`}>{tierLabel}</button>
                   <span className={`w-3 h-3 rounded-full border-2 ${isDark ? 'border-zinc-500 border-t-[var(--accent)]' : 'border-zinc-300 border-t-[var(--accent)]'}`}></span>
                   <div className="relative w-44 max-w-[56vw]">
                     <button
                       data-menu-trigger
                       onClick={() => { setShowModelMenu(!showModelMenu); setShowAttachMenu(false); setShowSourceMenu(false); setShowPermissionMenu(false); }}
-                      className={`w-full h-11 flex items-center justify-between border rounded-lg px-4 text-sm transition-colors ${isDark ? 'bg-white/5 border-white/15 text-zinc-100 hover:bg-white/10' : 'bg-white border-zinc-200 text-zinc-800 hover:border-zinc-300'}`}
+                      className={`w-full h-10 flex items-center justify-between border rounded-lg px-4 text-sm transition-colors ${isDark ? 'bg-white/5 border-white/15 text-zinc-100 hover:bg-white/10' : 'bg-white/70 border-white/80 text-zinc-800 hover:border-zinc-300'}`}
                     >
                       <span className="min-w-0 flex items-center gap-2">
                         <span className="truncate">{modelLabel(activeModel)}</span>
@@ -371,7 +371,7 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
               </div>
             </div>
           </div>
-          <div className="flex justify-between items-center mt-4 px-2">
+          <div className="flex justify-between items-center mt-2 px-2">
             <p className={`text-xs tracking-wide ${isDark ? 'text-zinc-600' : 'text-zinc-400'}`}>{isEnglish ? 'Aiden collaboration network ready · MCP available' : 'Aiden 协作网络已就绪 · MCP 协议可用'}</p>
             <p className={`text-xs tracking-wide font-mono ${isDark ? 'text-zinc-600' : 'text-zinc-400'}`}>Agent Version: 2.0.4</p>
           </div>

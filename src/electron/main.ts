@@ -97,13 +97,21 @@ function registerIpcHandlers(): void {
   ipcMain.handle('autopic:xhs:listAccounts', () => xhsClient.listAccounts());
   ipcMain.handle('autopic:xhs:importCookie', (_event, payload: unknown) => xhsClient.importCookie(payload));
   ipcMain.handle('autopic:xhs:checkAccount', (_event, accountId: number) => xhsClient.checkAccount(accountId));
+  ipcMain.handle('autopic:xhs:deleteAccount', (_event, accountId: number) => xhsClient.deleteAccount(accountId));
   ipcMain.handle('autopic:xhs:startQrLogin', () => xhsClient.startQrLogin());
+  ipcMain.handle('autopic:xhs:checkQrLogin', (_event, payload: unknown) => xhsClient.checkQrLogin(payload));
+  ipcMain.handle('autopic:xhs:sendPhoneCode', (_event, payload: unknown) => xhsClient.sendPhoneCode(payload));
+  ipcMain.handle('autopic:xhs:confirmPhoneLogin', (_event, payload: unknown) => xhsClient.confirmPhoneLogin(payload));
   ipcMain.handle('autopic:xhs:crawlSearch', (_event, payload: unknown) => xhsClient.crawlSearch(payload));
   ipcMain.handle('autopic:xhs:crawlUrls', (_event, payload: unknown) => xhsClient.crawlUrls(payload));
+  ipcMain.handle('autopic:xhs:crawlUserNotes', (_event, payload: unknown) => xhsClient.crawlUserNotes(payload));
+  ipcMain.handle('autopic:xhs:crawlHomefeed', (_event, payload: unknown) => xhsClient.crawlHomefeed(payload));
+  ipcMain.handle('autopic:xhs:searchUsers', (_event, payload: unknown) => xhsClient.searchUsers(payload));
   ipcMain.handle('autopic:xhs:listNotes', (_event, params: Record<string, string | number | boolean | undefined>) => xhsClient.listNotes(params));
   ipcMain.handle('autopic:xhs:getNote', (_event, noteId: number) => xhsClient.getNote(noteId));
   ipcMain.handle('autopic:xhs:listComments', (_event, noteId: number, params: Record<string, string | number | boolean | undefined>) => xhsClient.listComments(noteId, params));
   ipcMain.handle('autopic:xhs:listTags', () => xhsClient.listTags());
   ipcMain.handle('autopic:xhs:tagNotes', (_event, payload: unknown) => xhsClient.tagNotes(payload));
-  ipcMain.handle('autopic:xhs:exportNotes', (_event, payload: { note_ids: number[]; format?: 'json' | 'csv' }) => xhsClient.exportNotes(payload));
+  ipcMain.handle('autopic:xhs:deleteNotes', (_event, payload: { note_ids: number[] }) => xhsClient.deleteNotes(payload));
+  ipcMain.handle('autopic:xhs:exportNotes', (_event, payload: { note_ids: number[]; format?: 'json' | 'csv'; export_dir?: string }) => xhsClient.exportNotes(payload));
 }

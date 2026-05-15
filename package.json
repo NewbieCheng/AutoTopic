@@ -19,20 +19,22 @@
     "package:win": "npm run build && electron-builder --win nsis",
     "package:mac": "npm run build && electron-builder --mac dmg",
     "lint:ci": "npm run typecheck",
-    "xhs:install": "python -m pip install -r src-python/xhs_backend/requirements.txt",
-    "xhs:vendor": "node scripts/install-xhs-vendor.mjs",
-    "xhs:setup": "npm run xhs:install && npm run xhs:vendor"
+    "xhs:vendor": "node scripts/install-xhs-vendor.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.0",
+    "better-sqlite3": "^12.10.0",
     "commander": "^12.1.0",
+    "crypto-js": "^4.2.0",
     "electron-store": "^10.0.0",
     "lucide-react": "^0.468.0",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.17.10",
     "@types/react": "^18.3.17",
     "@types/react-dom": "^18.3.5",
@@ -59,9 +61,10 @@
       "dist/**",
       "dist-electron/**",
       "dist-cli/**",
-      "src-python/**",
-      "vendor/XHS_ALL_IN_ONE/**",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**"
     ],
     "mac": {
       "target": [

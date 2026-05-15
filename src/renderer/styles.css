@@ -12,6 +12,12 @@ body,
 
 body {
   overflow: hidden;
+  font-family: KaiTi, STKaiti, "KaiTi SC", "Noto Serif CJK SC", "Songti SC", serif;
+}
+
+.font-sans,
+.font-mono {
+  font-family: inherit;
 }
 
 .autopic-shell {
@@ -68,7 +74,11 @@ body {
 }
 
 .sidebar-label {
-  animation: sidebar-label-in 180ms ease-out both;
+  display: inline-flex;
+  min-width: max-content;
+  white-space: nowrap;
+  animation: sidebar-label-in 180ms ease-out 90ms both;
+  will-change: opacity, transform;
 }
 
 @keyframes route-fade-in {
@@ -105,7 +115,7 @@ body {
 @keyframes sidebar-label-in {
   from {
     opacity: 0;
-    transform: translateX(-6px);
+    transform: translateX(-10px);
   }
   to {
     opacity: 1;

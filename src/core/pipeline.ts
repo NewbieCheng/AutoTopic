@@ -13,7 +13,7 @@ import { MockImageModelProvider, MockTextModelProvider, type ImageModelProvider,
 import { LocalFileStorageAdapter, type StorageAdapter } from './storage';
 
 const PIPELINE: Array<Pick<PipelineStep, 'id' | 'label'>> = [
-  { id: 'collect', label: '采集感知' },
+  { id: 'collect', label: '采集和素材' },
   { id: 'store', label: '自动存储' },
   { id: 'analyze', label: '分析与选题' },
   { id: 'select', label: '编号选择' },

@@ -104,7 +104,7 @@ export default function App() {
       <main className="flex-1 min-h-0 overflow-hidden relative">
         <div key={mode} className="route-view h-full min-h-0">
           {mode === 'agent' && <AgentMode theme={theme} language={language} userTier={userTier} onOpenSettings={openSettings} />}
-          {mode === 'dashboard' && <DashboardMode language={language} theme={theme} />}
+          {mode === 'dashboard' && <DashboardMode language={language} theme={theme} onOpenSettings={openSettings} />}
           {mode === 'settings' && (
             <div className={`h-[calc(100vh-64px)] min-h-0 overflow-y-auto ${isDark ? 'bg-[#09090b]' : 'bg-zinc-50/30'}`}>
               <SettingsPanel

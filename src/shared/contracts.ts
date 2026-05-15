@@ -114,9 +114,50 @@ export const XhsCrawlUrlsRequestSchema = z.object({
   save_to_library: z.boolean().default(true)
 });
 
+export const XhsQrLoginCheckRequestSchema = z.object({
+  qr_id: z.string().min(1),
+  code: z.string().min(1),
+  cookies: z.record(z.string()).default({})
+});
+
+export const XhsPhoneCodeRequestSchema = z.object({
+  phone: z.string().min(3),
+  zone: z.string().default('86'),
+  cookies: z.record(z.string()).optional()
+});
+
+export const XhsPhoneLoginRequestSchema = XhsPhoneCodeRequestSchema.extend({
+  code: z.string().min(1)
+});
+
+export const XhsCrawlUserNotesRequestSchema = z.object({
+  account_id: z.number().int().positive().optional(),
+  user_url: z.string().url(),
+  max_notes: z.number().int().min(1).max(500).optional(),
+  save_to_library: z.boolean().default(true)
+});
+
+export const XhsCrawlHomefeedRequestSchema = z.object({
+  account_id: z.number().int().positive().optional(),
+  category: z.string().optional(),
+  save_to_library: z.boolean().default(true)
+});
+
+export const XhsSearchUsersRequestSchema = z.object({
+  account_id: z.number().int().positive().optional(),
+  keyword: z.string().min(1),
+  page: z.number().int().min(1).default(1)
+});
+
 export type XhsImportCookieRequest = z.infer<typeof XhsImportCookieRequestSchema>;
 export type XhsCrawlSearchRequest = z.infer<typeof XhsCrawlSearchRequestSchema>;
 export type XhsCrawlUrlsRequest = z.infer<typeof XhsCrawlUrlsRequestSchema>;
+export type XhsQrLoginCheckRequest = z.infer<typeof XhsQrLoginCheckRequestSchema>;
+export type XhsPhoneCodeRequest = z.infer<typeof XhsPhoneCodeRequestSchema>;
+export type XhsPhoneLoginRequest = z.infer<typeof XhsPhoneLoginRequestSchema>;
+export type XhsCrawlUserNotesRequest = z.infer<typeof XhsCrawlUserNotesRequestSchema>;
+export type XhsCrawlHomefeedRequest = z.infer<typeof XhsCrawlHomefeedRequestSchema>;
+export type XhsSearchUsersRequest = z.infer<typeof XhsSearchUsersRequestSchema>;
 
 export interface XhsAccount {
   id: number;

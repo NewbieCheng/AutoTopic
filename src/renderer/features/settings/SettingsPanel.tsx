@@ -1,9 +1,11 @@
 // @ts-nocheck
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { Icon } from '../../components/ui/Icon';
 import { SelectBox } from '../../components/ui/SelectBox';
 import { LANGUAGE_OPTIONS, THEME_PRESETS, USER_TIER_OPTIONS } from '../../lib/constants';
 import { getXhsApi } from '../../lib/xhsApi';
+import { DEFAULT_XHS_SAFETY_SETTINGS, loadXhsSafetySettings, saveXhsSafetySettings } from '../../lib/xhsSafety';
 
 export const SettingsPanel = ({
   themeName = 'slate',
@@ -55,6 +57,17 @@ export const SettingsPanel = ({
   const [xhsStatus, setXhsStatus] = useState('');
   const [xhsError, setXhsError] = useState('');
   const [xhsBusy, setXhsBusy] = useState(false);
+  const [xhsQrSession, setXhsQrSession] = useState(null);
+  const [xhsQrImage, setXhsQrImage] = useState('');
+  const [xhsQrMessage, setXhsQrMessage] = useState('');
+  const [deleteAccountTarget, setDeleteAccountTarget] = useState(null);
+  const [xhsBindMethod, setXhsBindMethod] = useState('phone');
+  const [xhsPhone, setXhsPhone] = useState('');
+  const [xhsPhoneCode, setXhsPhoneCode] = useState('');
+  const [xhsPhoneSession, setXhsPhoneSession] = useState(null);
+  const [xhsSafetySettings, setXhsSafetySettings] = useState(() => loadXhsSafetySettings());
+  const [xhsAccountExpanded, setXhsAccountExpanded] = useState(false);
+  const [xhsSafetyExpanded, setXhsSafetyExpanded] = useState(false);
 
   const activeConfig = configs.find(c => c.id === activeId) || configs[0];
   const activeTheme = themePresets.find(theme => theme.id === themeName) || themePresets[0];
@@ -67,6 +80,7 @@ export const SettingsPanel = ({
   }, [initialTab]);
 
   const refreshXhsAccounts = async () => {
+    setXhsError('');
     try {
       const payload = await getXhsApi().listAccounts();
       setXhsAccounts(payload?.items || []);
@@ -79,6 +93,55 @@ export const SettingsPanel = ({
     refreshXhsAccounts();
   }, []);
 
+  useEffect(() => {
+    if (!xhsQrSession?.qr_url) {
+      setXhsQrImage('');
+      return;
+    }
+    QRCode.toDataURL(xhsQrSession.qr_url, { width: 264, margin: 2, color: { dark: '#111111', light: '#ffffff' } })
+      .then(setXhsQrImage)
+      .catch((error) => setXhsError(error?.message || String(error)));
+  }, [xhsQrSession?.qr_url]);
+
+  useEffect(() => {
+    if (!xhsQrSession?.qr_id || !xhsQrSession?.code || !xhsQrSession?.cookies) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const result = await getXhsApi().checkQrLogin({ qr_id: xhsQrSession.qr_id, code: xhsQrSession.code, cookies: xhsQrSession.cookies });
+        if (cancelled) return;
+        setXhsQrMessage(result.message || (isEnglish ? 'Waiting for confirmation...' : '等待手机确认...'));
+        setXhsQrSession((current) => current ? { ...current, cookies: result.cookies || current.cookies } : current);
+        if (result.success) {
+          window.clearInterval(timer);
+          try {
+            const account = await getXhsApi().importCookie({ platform: 'xhs', sub_type: 'pc', cookie_string: result.cookies || xhsQrSession.cookies });
+            if (cancelled) return;
+            setXhsQrSession(null);
+            setXhsQrMessage('');
+            setXhsStatus(isEnglish ? 'QR login complete. Account is active.' : '扫码登录完成，账号可用。');
+            await refreshXhsAccounts();
+          } catch (error) {
+            if (cancelled) return;
+            setXhsError(error?.message || String(error));
+            setXhsQrMessage(error?.message || String(error));
+          }
+        } else if (result.status === 'verified_invalid') {
+          setXhsError(result.message || (isEnglish ? 'QR confirmed, but the cookie is not usable.' : '扫码已确认，但 Cookie 不可用。'));
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setXhsQrMessage(error?.message || String(error));
+          setXhsError(error?.message || String(error));
+        }
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [xhsQrSession?.qr_id, xhsQrSession?.code]);
+
   const importXhsCookie = async () => {
     if (!xhsCookie.trim()) return;
     setXhsBusy(true);
@@ -87,8 +150,60 @@ export const SettingsPanel = ({
     try {
       await getXhsApi().importCookie({ platform: 'xhs', sub_type: 'pc', cookie_string: xhsCookie });
       setXhsCookie('');
+      setXhsBindMethod(null);
       setXhsStatus(isEnglish ? 'Xiaohongshu cookie imported.' : '小红书 Cookie 已导入。');
       await refreshXhsAccounts();
+    } catch (error) {
+      setXhsError(error?.message || String(error));
+    } finally {
+      setXhsBusy(false);
+    }
+  };
+
+  const sendXhsPhoneCode = async () => {
+    if (!xhsPhone.trim()) return;
+    setXhsBusy(true);
+    setXhsError('');
+    setXhsStatus('');
+    try {
+      const result = await getXhsApi().sendPhoneCode({ phone: xhsPhone.trim() });
+      if (result?.success === false) throw new Error(result.message || (isEnglish ? 'Failed to send code.' : '验证码发送失败。'));
+      setXhsPhoneSession(result);
+      setXhsStatus(result?.message || (isEnglish ? 'Verification code sent.' : '验证码已发送。'));
+    } catch (error) {
+      setXhsError(error?.message || String(error));
+    } finally {
+      setXhsBusy(false);
+    }
+  };
+
+  const confirmXhsPhoneLogin = async () => {
+    if (!xhsPhone.trim() || !xhsPhoneCode.trim()) return;
+    setXhsBusy(true);
+    setXhsError('');
+    setXhsStatus('');
+    try {
+      await getXhsApi().confirmPhoneLogin({ phone: xhsPhone.trim(), code: xhsPhoneCode.trim(), cookies: xhsPhoneSession?.cookies || {} });
+      setXhsPhone('');
+      setXhsPhoneCode('');
+      setXhsPhoneSession(null);
+      setXhsStatus(isEnglish ? 'Phone login complete. Account is active.' : '手机号登录完成，账号可用。');
+      await refreshXhsAccounts();
+    } catch (error) {
+      setXhsError(error?.message || String(error));
+    } finally {
+      setXhsBusy(false);
+    }
+  };
+
+  const startXhsQrLogin = async () => {
+    setXhsBusy(true);
+    setXhsError('');
+    setXhsStatus('');
+    try {
+      const session = await getXhsApi().startQrLogin();
+      setXhsQrMessage(isEnglish ? 'Scan with Xiaohongshu mobile app.' : '请使用小红书手机端扫码。');
+      setXhsQrSession(session);
     } catch (error) {
       setXhsError(error?.message || String(error));
     } finally {
@@ -111,8 +226,33 @@ export const SettingsPanel = ({
     }
   };
 
+  const deleteXhsAccount = async (accountId) => {
+    setXhsBusy(true);
+    setXhsError('');
+    setXhsStatus('');
+    try {
+      await getXhsApi().deleteAccount(accountId);
+      setXhsAccounts((items) => items.filter((item) => item.id !== accountId));
+      setDeleteAccountTarget(null);
+      setXhsStatus(isEnglish ? 'Account removed.' : '账号已移除。');
+      await refreshXhsAccounts();
+    } catch (error) {
+      setXhsError(error?.message || String(error));
+    } finally {
+      setXhsBusy(false);
+    }
+  };
+
   const updateConfig = (key, value) => {
     setConfigs(configs.map(c => c.id === activeId ? { ...c, [key]: value } : c));
+  };
+
+  const updateXhsSafetySettings = (patch) => {
+    setXhsSafetySettings(saveXhsSafetySettings({ ...xhsSafetySettings, ...patch }));
+  };
+
+  const resetXhsSafetySettings = () => {
+    setXhsSafetySettings(saveXhsSafetySettings(DEFAULT_XHS_SAFETY_SETTINGS));
   };
   
   const handleAddConfig = () => {
@@ -412,28 +552,120 @@ export const SettingsPanel = ({
           )}
           <div className={`border rounded-xl shadow-sm divide-y ${isDark ? 'border-white/10 bg-white/5 divide-white/10' : 'border-zinc-200 bg-white divide-zinc-100'}`}>
             <div className="p-5 space-y-4">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <button type="button" onClick={() => setXhsAccountExpanded((value) => !value)} className="flex w-full flex-col gap-3 text-left lg:flex-row lg:items-center lg:justify-between">
                 <div>
                   <span className={`block text-sm font-medium ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Xiaohongshu PC Account' : '小红书 PC 账号'}</span>
-                  <span className="block text-xs text-zinc-500 mt-0.5">{isEnglish ? 'Used for note collection, comment crawling, and the local content library.' : '用于笔记采集、评论抓取与本地内容库。'}</span>
+                  <span className="block text-xs text-zinc-500 mt-0.5">
+                    {isEnglish
+                      ? `${xhsAccounts.length} account(s) · ${xhsAccountExpanded ? 'Expanded' : 'Collapsed'}`
+                      : `${xhsAccounts.length} 个账号 · ${xhsAccountExpanded ? '已展开' : '已收起'}`}
+                  </span>
                 </div>
-                <button onClick={refreshXhsAccounts} className={`px-4 py-1.5 rounded text-xs font-medium transition-colors ${isDark ? 'bg-white/10 text-zinc-200 hover:bg-white/15' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}>{isEnglish ? 'Refresh' : '刷新'}</button>
-              </div>
-              <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-                <textarea
-                  value={xhsCookie}
-                  onChange={(event) => setXhsCookie(event.target.value)}
-                  placeholder={isEnglish ? 'Paste Xiaohongshu PC cookie string' : '粘贴小红书 PC Cookie 字符串'}
-                  className={`min-h-24 w-full rounded-md border px-3 py-2 text-sm focus:outline-none ${isDark ? 'bg-black/20 border-white/10 text-zinc-100 placeholder:text-zinc-500 focus:border-white/30' : 'bg-white border-zinc-200 text-zinc-900 focus:border-zinc-900'}`}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Icon name={xhsAccountExpanded ? 'chevronDown' : 'chevronRight'} className="h-4 w-4 text-zinc-400" />
+                </div>
+              </button>
+              {xhsAccountExpanded && (
+                <>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={refreshXhsAccounts} disabled={xhsBusy} className={`inline-flex items-center gap-2 px-4 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50 ${isDark ? 'bg-white/10 text-zinc-200 hover:bg-white/15' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}><Icon name="refresh" className="w-3.5 h-3.5" />{isEnglish ? 'Refresh' : '刷新'}</button>
+                </div>
+              <div className="grid gap-3 md:grid-cols-3">
                 <button
-                  onClick={importXhsCookie}
-                  disabled={xhsBusy || !xhsCookie.trim()}
-                  className="px-4 py-2 bg-zinc-900 text-white rounded text-xs font-medium hover:bg-zinc-800 transition-colors disabled:opacity-50"
+                  type="button"
+                  onClick={() => setXhsBindMethod((current) => current === 'phone' ? null : 'phone')}
+                  disabled={xhsBusy}
+                  className={`group flex min-h-24 items-center gap-4 rounded-xl border p-4 text-left transition-all disabled:opacity-50 ${xhsBindMethod === 'phone' ? (isDark ? 'border-emerald-300/40 bg-emerald-400/10' : 'border-emerald-200 bg-emerald-50') : (isDark ? 'border-white/10 bg-black/20 hover:border-white/25 hover:bg-white/10' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300 hover:bg-white hover:shadow-sm')}`}
                 >
-                  {isEnglish ? 'Import Cookie' : '导入 Cookie'}
+                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${xhsBindMethod === 'phone' ? 'bg-emerald-500 text-white' : (isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-900 text-white')}`}>
+                    <Icon name="message" className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className={`block text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Phone verification' : '手机验证码'}</span>
+                    <span className={`mt-1 block text-xs leading-5 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Preferred. Log in with SMS code.' : '优先方式，手机号接收验证码登录。'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={startXhsQrLogin}
+                  disabled={xhsBusy}
+                  className={`group flex min-h-24 items-center gap-4 rounded-xl border p-4 text-left transition-all disabled:opacity-50 ${isDark ? 'border-white/10 bg-black/20 hover:border-white/25 hover:bg-white/10' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300 hover:bg-white hover:shadow-sm'}`}
+                >
+                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-900 text-white'}`}>
+                    <Icon name="layout" className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className={`block text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Bind with QR code' : '扫码绑定'}</span>
+                    <span className={`mt-1 block text-xs leading-5 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Recommended. Scan in the Xiaohongshu app.' : '推荐方式，使用小红书手机端扫码授权。'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setXhsBindMethod((current) => current === 'cookie' ? null : 'cookie')}
+                  className={`group flex min-h-24 items-center gap-4 rounded-xl border p-4 text-left transition-all ${xhsBindMethod === 'cookie' ? (isDark ? 'border-rose-300/40 bg-rose-400/10' : 'border-rose-200 bg-rose-50') : (isDark ? 'border-white/10 bg-black/20 hover:border-white/25 hover:bg-white/10' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300 hover:bg-white hover:shadow-sm')}`}
+                >
+                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${xhsBindMethod === 'cookie' ? 'bg-rose-500 text-white' : (isDark ? 'bg-white/10 text-zinc-100' : 'bg-white text-zinc-700 border border-zinc-200')}`}>
+                    <Icon name="file" className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className={`block text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Import Cookie manually' : '手动导入 Cookie'}</span>
+                    <span className={`mt-1 block text-xs leading-5 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Use this only when you already have a PC cookie.' : '已有 PC Cookie 时使用，适合高级用户。'}</span>
+                  </span>
                 </button>
               </div>
+              {xhsBindMethod === 'phone' && (
+                <div className={`grid gap-3 rounded-xl border p-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] animate-in fade-in slide-in-from-top-1 ${isDark ? 'border-white/10 bg-black/20' : 'border-emerald-100 bg-emerald-50/50'}`}>
+                  <input
+                    value={xhsPhone}
+                    onChange={(event) => setXhsPhone(event.target.value)}
+                    placeholder={isEnglish ? 'Phone number' : '请输入手机号'}
+                    className={`h-11 rounded-lg border px-3 text-sm focus:outline-none ${isDark ? 'bg-zinc-950/70 border-white/10 text-zinc-100 placeholder:text-zinc-500 focus:border-white/30' : 'bg-white border-emerald-100 text-zinc-900 focus:border-emerald-300'}`}
+                  />
+                  <input
+                    value={xhsPhoneCode}
+                    onChange={(event) => setXhsPhoneCode(event.target.value)}
+                    placeholder={isEnglish ? 'Verification code' : '请输入验证码'}
+                    className={`h-11 rounded-lg border px-3 text-sm focus:outline-none ${isDark ? 'bg-zinc-950/70 border-white/10 text-zinc-100 placeholder:text-zinc-500 focus:border-white/30' : 'bg-white border-emerald-100 text-zinc-900 focus:border-emerald-300'}`}
+                  />
+                  <div className="flex gap-2">
+                    <button onClick={sendXhsPhoneCode} disabled={xhsBusy || !xhsPhone.trim()} className={`rounded-lg px-4 py-2 text-xs font-medium text-white transition-colors disabled:opacity-50 ${isDark ? 'bg-emerald-500 hover:bg-emerald-400' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
+                      {isEnglish ? 'Send code' : '发送验证码'}
+                    </button>
+                    <button onClick={confirmXhsPhoneLogin} disabled={xhsBusy || !xhsPhone.trim() || !xhsPhoneCode.trim()} className={`rounded-lg px-4 py-2 text-xs font-medium text-white transition-colors disabled:opacity-50 ${isDark ? 'bg-zinc-700 hover:bg-zinc-600' : 'bg-zinc-900 hover:bg-zinc-800'}`}>
+                      {isEnglish ? 'Bind' : '确认绑定'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {xhsBindMethod === 'cookie' && (
+                <div className={`grid gap-3 rounded-xl border p-3 lg:grid-cols-[minmax(0,1fr)_auto] animate-in fade-in slide-in-from-top-1 ${isDark ? 'border-white/10 bg-black/20' : 'border-rose-100 bg-rose-50/50'}`}>
+                  <textarea
+                    value={xhsCookie}
+                    onChange={(event) => setXhsCookie(event.target.value)}
+                    placeholder={isEnglish ? 'Paste Xiaohongshu PC cookie string' : '粘贴小红书 PC Cookie 字符串'}
+                    className={`min-h-24 w-full rounded-lg border px-3 py-2 text-sm focus:outline-none ${isDark ? 'bg-zinc-950/70 border-white/10 text-zinc-100 placeholder:text-zinc-500 focus:border-white/30' : 'bg-white border-rose-100 text-zinc-900 focus:border-rose-300'}`}
+                  />
+                  <div className="flex gap-2 lg:flex-col lg:justify-between">
+                    <button
+                      onClick={importXhsCookie}
+                      disabled={xhsBusy || !xhsCookie.trim()}
+                      className={`flex-1 rounded-lg px-4 py-2 text-xs font-medium text-white transition-colors disabled:opacity-50 ${isDark ? 'bg-rose-500 hover:bg-rose-400' : 'bg-rose-500 hover:bg-rose-600'}`}
+                    >
+                      {isEnglish ? 'Import' : '导入'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setXhsBindMethod(null);
+                        setXhsCookie('');
+                      }}
+                      disabled={xhsBusy}
+                      className={`flex-1 rounded-lg border px-4 py-2 text-xs font-medium disabled:opacity-50 ${isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-white'}`}
+                    >
+                      {isEnglish ? 'Cancel' : '取消'}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="space-y-2">
                 {xhsAccounts.map(account => (
                   <div key={account.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-zinc-50'}`}>
@@ -441,11 +673,83 @@ export const SettingsPanel = ({
                       <span className={`block text-sm font-medium ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{account.nickname || `Account ${account.id}`}</span>
                       <span className="block text-xs text-zinc-500">{account.sub_type} · {account.status}{account.status_message ? ` · ${account.status_message}` : ''}</span>
                     </div>
-                    <button onClick={() => checkXhsAccount(account.id)} disabled={xhsBusy} className={`px-3 py-1.5 rounded border text-xs font-medium disabled:opacity-50 ${isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-white'}`}>{isEnglish ? 'Check' : '检查'}</button>
+                    <div className="flex gap-2">
+                      <button onClick={() => checkXhsAccount(account.id)} disabled={xhsBusy} className={`px-3 py-1.5 rounded border text-xs font-medium disabled:opacity-50 ${isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-white'}`}>{isEnglish ? 'Check' : '检查'}</button>
+                      <button onClick={() => setDeleteAccountTarget(account)} disabled={xhsBusy} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-medium disabled:opacity-50 ${isDark ? 'border-red-400/20 text-red-300 hover:bg-red-400/10' : 'border-red-100 text-red-600 hover:bg-red-50'}`}><Icon name="trash" className="w-3.5 h-3.5" />{isEnglish ? 'Remove' : '移除'}</button>
+                    </div>
                   </div>
                 ))}
                 {!xhsAccounts.length && <div className="text-sm text-zinc-500">{isEnglish ? 'No Xiaohongshu account imported.' : '尚未导入小红书账号。'}</div>}
               </div>
+              </>
+              )}
+            </div>
+            <div className="p-5 space-y-4">
+              <button type="button" onClick={() => setXhsSafetyExpanded((value) => !value)} className="flex w-full flex-col gap-3 text-left lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                  <span className={`block text-sm font-medium ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Xiaohongshu safe collection mode' : '小红书安全采集模式'}</span>
+                  <span className="block text-xs text-zinc-500 mt-0.5">
+                    {xhsSafetySettings.enabled ? (isEnglish ? 'ON' : '已开启') : (isEnglish ? 'OFF' : '已关闭')}
+                    {' · '}
+                    {isEnglish
+                      ? `${xhsSafetySettings.dailyLimit}/day · ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} min · ${xhsSafetySettings.singleRunLimit}/run`
+                      : `每日 ${xhsSafetySettings.dailyLimit} · ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} 分钟/次 · 单次 ${xhsSafetySettings.singleRunLimit}`}
+                    {xhsSafetySettings.autoRouteAccounts ? (isEnglish ? ' · auto routing' : ' · 自动切号') : ''}
+                  </span>
+                </div>
+                <Icon name={xhsSafetyExpanded ? 'chevronDown' : 'chevronRight'} className="h-4 w-4 text-zinc-400" />
+              </button>
+              {xhsSafetyExpanded && (
+                <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  onClick={() => updateXhsSafetySettings({ enabled: !xhsSafetySettings.enabled })}
+                  className={`inline-flex h-8 w-[86px] items-center rounded-full border px-1 transition-all ${xhsSafetySettings.enabled ? isDark ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-700' : isDark ? 'border-white/10 bg-white/5 text-zinc-500' : 'border-zinc-200 bg-zinc-100 text-zinc-500'}`}
+                >
+                  <span className="px-2 text-[10px] font-bold uppercase tracking-wider">{xhsSafetySettings.enabled ? 'ON' : 'OFF'}</span>
+                  <span className={`ml-auto block h-6 w-6 rounded-full shadow-sm ${xhsSafetySettings.enabled ? 'bg-emerald-500' : isDark ? 'bg-zinc-600' : 'bg-white'}`}></span>
+                </button>
+                <button onClick={resetXhsSafetySettings} className={`rounded-lg border px-3 py-2 text-xs font-medium ${isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-zinc-50'}`}>
+                  {isEnglish ? 'Restore defaults' : '恢复默认'}
+                </button>
+              </div>
+              <div className="grid gap-3 md:grid-cols-4">
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-medium text-zinc-500">{isEnglish ? 'Daily limit/account' : '单账号每日上限'}</span>
+                  <input value={xhsSafetySettings.dailyLimit} onChange={(event) => updateXhsSafetySettings({ dailyLimit: Math.max(1, Number(event.target.value) || 200) })} className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`} />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-medium text-zinc-500">{isEnglish ? 'Min interval/min' : '最小间隔/分钟'}</span>
+                  <input value={xhsSafetySettings.minIntervalMinutes} onChange={(event) => updateXhsSafetySettings({ minIntervalMinutes: Math.max(1, Number(event.target.value) || 3) })} className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`} />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-medium text-zinc-500">{isEnglish ? 'Max interval/min' : '建议间隔/分钟'}</span>
+                  <input value={xhsSafetySettings.maxIntervalMinutes} onChange={(event) => updateXhsSafetySettings({ maxIntervalMinutes: Math.max(1, Number(event.target.value) || 5) })} className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`} />
+                </label>
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-medium text-zinc-500">{isEnglish ? 'Single run cap' : '单次采集上限'}</span>
+                  <input value={xhsSafetySettings.singleRunLimit} onChange={(event) => updateXhsSafetySettings({ singleRunLimit: Math.max(1, Number(event.target.value) || 20) })} className={`w-full rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`} />
+                </label>
+              </div>
+              <label className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-3 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-zinc-50'}`}>
+                <span>
+                  <span className={`block text-sm font-medium ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Multi-account auto routing' : '多账号自动路由'}</span>
+                  <span className="mt-0.5 block text-xs text-zinc-500">{isEnglish ? 'Switch to another available account when the current one is limited, expired, cooling down, or over quota.' : '当前账号风控、失效、冷却中或额度用尽时，自动切换到其他可用账号。'}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={xhsSafetySettings.autoRouteAccounts}
+                  onChange={(event) => updateXhsSafetySettings({ autoRouteAccounts: event.target.checked })}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+              </label>
+              <div className={`rounded-lg border px-3 py-3 text-xs leading-6 ${isDark ? 'border-amber-400/20 bg-amber-400/10 text-amber-100' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                {isEnglish
+                  ? 'Recommendation: no more than 200 notes per account per day, collect every 3-5 minutes, and avoid continuous long-running collection. If “too frequent” appears, the platform has rate-limited the account and usually recovers the next day.'
+                  : '建议：单账号每日不超过 200 篇，采集间隔控制在 3～5 分钟/次，避免长时间连续采集。出现“访问频繁”说明已触发平台风控，插件无法解除，通常次日恢复。'}
+              </div>
+              </>
+              )}
             </div>
             <div className="flex items-center justify-between p-5">
               <div>
@@ -463,6 +767,69 @@ export const SettingsPanel = ({
             </div>
           </div>
         </section>
+        )}
+
+        {xhsQrSession && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6">
+            <div className={`w-full max-w-sm rounded-lg border p-5 shadow-xl ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`}>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-semibold">{isEnglish ? 'Xiaohongshu QR Login' : '小红书扫码登录'}</h3>
+                  <p className="mt-1 text-sm text-zinc-500">{isEnglish ? 'Open Xiaohongshu and scan this code.' : '打开小红书手机端，扫描二维码完成授权。'}</p>
+                </div>
+                <button className={`rounded-md border px-3 py-2 text-sm font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`} onClick={() => setXhsQrSession(null)}>{isEnglish ? 'Close' : '关闭'}</button>
+              </div>
+              <div className="mt-5 flex justify-center">
+                <div className="h-[288px] w-[288px] rounded-md border border-zinc-200 bg-white p-3">
+                  {xhsQrImage ? <img src={xhsQrImage} alt={isEnglish ? 'Xiaohongshu QR login code' : '小红书扫码登录二维码'} className="h-full w-full" /> : <div className="flex h-full items-center justify-center text-sm text-zinc-500">{isEnglish ? 'Generating...' : '二维码生成中...'}</div>}
+                </div>
+              </div>
+              <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-white/5 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>
+                {xhsQrMessage || (isEnglish ? 'Waiting for scan...' : '等待扫码...')}
+              </div>
+              <div className="mt-4 flex justify-end gap-2">
+                <button className={`rounded-md border px-3 py-2 text-sm font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`} onClick={startXhsQrLogin} disabled={xhsBusy}>{isEnglish ? 'Refresh QR' : '刷新二维码'}</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {deleteAccountTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 py-6">
+            <div className={`w-full max-w-md rounded-xl border p-5 shadow-2xl animate-in fade-in zoom-in-95 ${isDark ? 'border-white/10 bg-zinc-950 text-zinc-100' : 'border-zinc-200 bg-white text-zinc-900'}`}>
+              <div className="flex items-start gap-3">
+                <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${isDark ? 'bg-red-400/10 text-red-300' : 'bg-red-50 text-red-600'}`}>
+                  <Icon name="trash" className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold">{isEnglish ? 'Remove Xiaohongshu account?' : '移除小红书账号？'}</h3>
+                  <p className={`mt-1 text-sm leading-6 ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                    {isEnglish ? 'This only removes the local account cookie and authorization record. Collected notes remain in the library.' : '只会删除本地账号 Cookie 和授权记录，已采集的素材仍保留在素材库。'}
+                  </p>
+                  <div className={`mt-3 rounded-lg border px-3 py-2 text-sm ${isDark ? 'border-white/10 bg-white/5 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>
+                    {deleteAccountTarget.nickname || `Account ${deleteAccountTarget.id}`}
+                    <span className="ml-2 text-xs opacity-70">{deleteAccountTarget.sub_type} · {deleteAccountTarget.status}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  onClick={() => setDeleteAccountTarget(null)}
+                  disabled={xhsBusy}
+                  className={`rounded-lg border px-4 py-2 text-sm font-medium disabled:opacity-50 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}
+                >
+                  {isEnglish ? 'Cancel' : '取消'}
+                </button>
+                <button
+                  onClick={() => deleteXhsAccount(deleteAccountTarget.id)}
+                  disabled={xhsBusy}
+                  className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-50 ${isDark ? 'bg-red-500 hover:bg-red-400' : 'bg-red-600 hover:bg-red-700'}`}
+                >
+                  {xhsBusy ? (isEnglish ? 'Removing...' : '移除中...') : (isEnglish ? 'Remove' : '确认移除')}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {settingsTab === 'tasks' && (
