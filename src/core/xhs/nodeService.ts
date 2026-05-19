@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { URL } from 'node:url';
+import { InsightRunCreateRequestSchema } from '../../shared/contracts';
 import { XhsPcApi } from './api/pcApi';
 import { XhsPcLoginApi } from './api/pcLoginApi';
+import { InsightService, InsightStore } from './insights';
 import { normalizeComments, normalizeDetail, normalizeSearchItem } from './normalizers';
 import { httpError, XhsStore } from './store';
 import { parseCookies, stringifyCookies } from './signing';
@@ -19,6 +21,8 @@ export class XhsNodeService {
   readonly port: number;
   readonly baseUrl: string;
   readonly store: XhsStore;
+  private readonly insightStore: InsightStore;
+  private readonly insightService: InsightService;
   private readonly pcApi = new XhsPcApi();
   private readonly loginApi = new XhsPcLoginApi();
   private server?: http.Server;
@@ -28,6 +32,8 @@ export class XhsNodeService {
     this.port = options.port || 8765;
     this.baseUrl = `http://${this.host}:${this.port}`;
     this.store = new XhsStore({ dataDir: options.dataDir });
+    this.insightStore = new InsightStore(options.dataDir);
+    this.insightService = new InsightService(this.store, this.insightStore);
   }
 
   async start(): Promise<void> {
@@ -75,6 +81,10 @@ export class XhsNodeService {
     if (method === 'GET' && pathname === '/api/tags') return { body: this.store.listTags() };
     if (method === 'POST' && pathname === '/api/notes/batch-tag') return { body: this.store.tagNotes(body.note_ids || [], body.tag_names || []) };
     if (method === 'POST' && pathname === '/api/notes/export') return { body: this.store.exportNotes(Array.isArray(body) ? body : body.note_ids || [], (query.get('format') || body.format || 'csv') as 'json' | 'csv', body.export_dir || body.output_dir) };
+    if (method === 'POST' && pathname === '/api/models/test') return { body: await this.testModelConnection(body) };
+    if (method === 'POST' && pathname === '/api/insights/runs') return { body: await this.insightService.createRun(InsightRunCreateRequestSchema.parse(body)) };
+    if (method === 'GET' && pathname === '/api/insights/runs/latest') return { body: await this.insightService.getLatestRun() || null };
+    if (method === 'GET' && /^\/api\/insights\/runs\/[^/]+$/.test(pathname)) return { body: await this.insightService.getRun(pathname.split('/').pop() || '') };
     if (method === 'GET' && pathname === '/api/xhs/image') return this.proxyImage(query.get('url') || '');
     if (method === 'GET' && pathname.startsWith('/api/files/exports/')) {
       return {
@@ -204,24 +214,29 @@ export class XhsNodeService {
       });
       const data = rawPayload?.data || {};
       const rawItems = data.items || data.notes || data.list || [];
+      const pendingCommentNotes: any[] = [];
       for (const rawItem of rawItems) {
         if (!rawItem || typeof rawItem !== 'object' || ['rec_query', 'hot_query'].includes(rawItem.model_type)) continue;
         let note = normalizeSearchItem(rawItem);
+        note.keyword = String(payload.keyword || '').trim();
         if (payload.fetch_detail && note.note_url) {
           await sleep(randomDelay(900, 1800));
           try {
-            note = normalizeDetail(await this.pcApi.getNoteInfo(note.note_url, cookies), note.note_url);
+            note = { ...normalizeDetail(await this.pcApi.getNoteInfo(note.note_url, cookies), note.note_url), keyword: note.keyword };
           } catch {
             // Keep the search card when detail fetch is unavailable.
           }
         }
-        if (payload.fetch_comments && note.note_url) {
-          await sleep(randomDelay(1600, 2800));
+        items.push(note);
+        if (payload.fetch_comments && note.note_url) pendingCommentNotes.push(note);
+        if (items.length >= maxNotes) break;
+      }
+      if (payload.fetch_comments && pendingCommentNotes.length) {
+        for (const note of pendingCommentNotes) {
+          await sleep(randomDelay(1800, 4200));
           const comments = await this.pcApi.getNoteAllComment(note.note_url, cookies);
           commentsByNote[note.note_id] = normalizeComments(comments);
         }
-        items.push(note);
-        if (items.length >= maxNotes) break;
       }
       if (!data.has_more) break;
       await sleep(500);
@@ -259,16 +274,21 @@ export class XhsNodeService {
     const items: any[] = [];
     const commentsByNote: Record<string, any[]> = {};
     const errors: any[] = [];
+    const pendingCommentNotes: any[] = [];
     for (const url of payload.urls || []) {
       try {
         const note = normalizeDetail(await this.pcApi.getNoteInfo(url, cookies), url);
-        if (payload.fetch_comments) {
-          const comments = await this.pcApi.getNoteAllComment(url, cookies);
-          commentsByNote[note.note_id] = normalizeComments(comments);
-        }
         items.push(note);
+        if (payload.fetch_comments) pendingCommentNotes.push(note);
       } catch (error) {
         errors.push({ url, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (payload.fetch_comments && pendingCommentNotes.length) {
+      for (const note of pendingCommentNotes) {
+        await sleep(randomDelay(1800, 4200));
+        const comments = await this.pcApi.getNoteAllComment(note.note_url, cookies);
+        commentsByNote[note.note_id] = normalizeComments(comments);
       }
     }
     const saved = payload.save_to_library === false ? [] : this.store.saveNotes(account.id, items, commentsByNote);
@@ -301,6 +321,68 @@ export class XhsNodeService {
     const cookies = this.store.getAccountCookies(account.id);
     const raw = await this.pcApi.searchUser(payload.keyword, cookies, Number(payload.page || 1));
     return { items: raw?.data?.users || [], raw };
+  }
+
+  private async testModelConnection(payload: any): Promise<any> {
+    const provider = String(payload?.provider || '');
+    const baseUrl = String(payload?.baseUrl || '').trim();
+    const apiKey = String(payload?.apiKey || '').trim();
+    const model = String(payload?.model || '').trim();
+    if (!provider) throw httpError(400, '缺少服务协议类型。');
+    if (!baseUrl) throw httpError(400, '缺少 Base URL。');
+    if (!apiKey) throw httpError(400, '缺少 API Key。');
+    if (!model) throw httpError(400, '缺少 Model ID。');
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+
+    try {
+      if (provider === 'custom_anthropic') {
+        const response = await fetch(joinApiUrl(baseUrl, '/v1/messages'), {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01'
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 8,
+            messages: [{ role: 'user', content: 'ping' }]
+          })
+        });
+        const text = await response.text();
+        const result = safeJsonParse(text);
+        if (!response.ok) throw httpError(response.status, result?.error?.message || result?.detail || 'Anthropic 连接失败。');
+        return { ok: true, provider, model, latency_ms: Date.now() - startedAt, message: 'Anthropic 连接成功。' };
+      }
+
+      const response = await fetch(joinApiUrl(baseUrl, '/chat/completions'), {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 8,
+          messages: [{ role: 'user', content: 'ping' }]
+        })
+      });
+      const text = await response.text();
+      const result = safeJsonParse(text);
+      if (!response.ok) throw httpError(response.status, result?.error?.message || result?.detail || '模型连接失败。');
+      return { ok: true, provider, model, latency_ms: Date.now() - startedAt, message: '模型连接成功。' };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw httpError(504, '连接超时，请检查 Base URL、网络或代理设置。');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   private async proxyImage(imageUrl: string): Promise<{ body: any; headers?: Record<string, string> }> {
@@ -379,6 +461,20 @@ function cookiesToString(value: string | Record<string, unknown>): string {
     }
   }
   return stripped;
+}
+
+function joinApiUrl(baseUrl: string, endpoint: string): string {
+  const normalizedBase = String(baseUrl || '').replace(/\/+$/, '');
+  if (normalizedBase.endsWith('/v1') && endpoint.startsWith('/v1/')) return `${normalizedBase}${endpoint.slice(3)}`;
+  return `${normalizedBase}${endpoint}`;
+}
+
+function safeJsonParse(text: string): any {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
 }
 
 function toBoundedInt(value: unknown, min: number, max: number, fallback: number): number {

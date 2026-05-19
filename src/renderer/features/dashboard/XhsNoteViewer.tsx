@@ -58,7 +58,13 @@ export const XhsNoteViewer = ({ note, isDark, isEnglish, onClose }) => {
               <h3 className="truncate text-xl font-semibold">{note.title || note.note_id}</h3>
               <p className="mt-1 truncate text-xs text-zinc-500">{note.author_name || '-'} · {note.note_id}</p>
             </div>
-            <button onClick={onClose} className={`shrink-0 rounded-lg border px-4 py-2 text-sm font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>{isEnglish ? 'Close' : '关闭'}</button>
+            <button
+              onClick={onClose}
+              className={`shrink-0 rounded-lg border p-2 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}
+              title={isEnglish ? 'Close' : '关闭'}
+            >
+              <Icon name="close" className="h-4 w-4" />
+            </button>
           </div>
           <div className="space-y-5 p-6">
             <div className="space-y-2 text-sm leading-6">

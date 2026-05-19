@@ -1,7 +1,8 @@
 // @ts-nocheck
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../components/ui/Icon';
-import { INTELLIGENCE_OPTIONS, MODEL_OPTIONS, PERMISSION_OPTIONS, SOCIAL_SOURCE_OPTIONS } from '../../lib/constants';
+import { INTELLIGENCE_OPTIONS, PERMISSION_OPTIONS, SOCIAL_SOURCE_OPTIONS } from '../../lib/constants';
+import { getActiveModelConfig, loadModelSettings } from '../../lib/modelSettings';
 
 export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, onSend }) => {
   const [input, setInput] = useState('');
@@ -9,17 +10,26 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
   const [showSourceMenu, setShowSourceMenu] = useState(false);
   const [showPermissionMenu, setShowPermissionMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const [planModeEnabled, setPlanModeEnabled] = useState(false);
   const [selectedSources, setSelectedSources] = useState(['xiaohongshu', 'douyin']);
   const [customUrls, setCustomUrls] = useState([]);
   const [currentUrl, setCurrentUrl] = useState('');
-  const [selectedModel, setSelectedModel] = useState('deepseek-v4-flash');
+  const [modelSettings, setModelSettings] = useState(() => loadModelSettings());
+  const [selectedModel, setSelectedModel] = useState(() => getActiveModelConfig(loadModelSettings())?.id || '1');
   const [selectedIntelligence, setSelectedIntelligence] = useState('高');
   const [permission, setPermission] = useState('default');
   const [attachments, setAttachments] = useState([]);
   const fileInputRef = useRef(null);
   const sources = SOCIAL_SOURCE_OPTIONS;
-  const modelOptions = MODEL_OPTIONS;
-  const activeModel = modelOptions.find(model => model.value === selectedModel) || modelOptions[0];
+  const modelOptions = modelSettings.configs.map((config) => ({
+    value: config.id,
+    label: config.name,
+    intelligence: inferModelIntelligence(config.model),
+    provider: config.provider,
+    model: config.model,
+    userConfigured: true
+  }));
+  const activeModel = modelOptions.find(model => model.value === selectedModel) || modelOptions.find(model => model.value === modelSettings.activeId) || modelOptions[0];
   const activePermission = PERMISSION_OPTIONS.find(item => item.value === permission) || PERMISSION_OPTIONS[0];
   const sourceLabel = (source) => {
     const option = sources.find(item => item.value === source);
@@ -29,7 +39,7 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
     if (!model) return '';
     if (!isEnglish) return model.label;
     const intelligence = { '低': 'Low', '中': 'Medium', '高': 'High', '超高': 'Ultra' }[model.intelligence] || model.intelligence;
-    return model.value.startsWith('autopic-5.5') ? `5.5 ${intelligence}` : model.label;
+    return model.label || `${model.model} (${intelligence})`;
   };
   const intelligenceLabel = (model) => {
     const value = typeof model === 'string' ? model : model?.intelligence;
@@ -40,6 +50,23 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
   };
   const intelligenceTitle = isEnglish ? 'Intelligence' : '智能等级';
   const userConfiguredModels = modelOptions.filter(model => model.userConfigured);
+
+  useEffect(() => {
+    const onModelSettingsChanged = (event) => {
+      const next = event.detail || loadModelSettings();
+      setModelSettings(next);
+      setSelectedModel((current) => next.configs.some((config) => config.id === current) ? current : (next.activeId || next.configs[0]?.id || current));
+    };
+    window.addEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+    return () => window.removeEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+  }, []);
+
+  useEffect(() => {
+    if (!modelOptions.length) return;
+    if (!modelOptions.some((model) => model.value === selectedModel)) {
+      setSelectedModel(modelSettings.activeId || modelOptions[0].value);
+    }
+  }, [modelOptions, selectedModel, modelSettings.activeId]);
 
   const closeAllMenus = () => {
     setShowAttachMenu(false);
@@ -147,27 +174,42 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
           
           {/* 附件菜单 */}
           {showAttachMenu && (
-            <div data-floating-menu className={`absolute left-4 bottom-[92px] p-3 border rounded-2xl w-60 z-50 shadow-2xl animate-in fade-in slide-in-from-bottom-2 ${isDark ? 'bg-zinc-950 border-white/10 text-zinc-100 shadow-black/40' : 'bg-white border-zinc-200'}`}>
-              <button
-                onClick={() => handlePickFiles('image/*')}
-                className={`w-full flex items-center gap-3 px-2.5 py-3 rounded-xl text-sm text-left transition-colors ${isDark ? 'hover:bg-white/10 text-zinc-200' : 'hover:bg-zinc-50 text-zinc-700'}`}
-              >
-                <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'}`}><Icon name="image" className="w-4 h-4" /></span>
-                {isEnglish ? 'Upload image' : '上传图片'}
-              </button>
+            <div data-floating-menu className={`absolute left-4 bottom-[92px] p-3 border rounded-2xl w-64 z-50 shadow-2xl animate-in fade-in slide-in-from-bottom-2 ${isDark ? 'bg-zinc-950 border-white/10 text-zinc-100 shadow-black/40' : 'bg-white border-zinc-200'}`}>
               <button
                 onClick={() => handlePickFiles('*/*')}
                 className={`w-full flex items-center gap-3 px-2.5 py-3 rounded-xl text-sm text-left transition-colors ${isDark ? 'hover:bg-white/10 text-zinc-200' : 'hover:bg-zinc-50 text-zinc-700'}`}
               >
-                <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-700'}`}><Icon name="file" className="w-4 h-4" /></span>
-                {isEnglish ? 'Upload file' : '上传文件'}
+                <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'}`}><Icon name="paperclip" className="w-4 h-4" /></span>
+                {isEnglish ? 'Add photos and files' : '添加照片和文件'}
               </button>
+              <div className={`mx-2 my-1 h-px ${isDark ? 'bg-white/10' : 'bg-zinc-100'}`} />
+              <div className="flex items-center justify-between px-2.5 py-2.5">
+                <div className="flex items-center gap-3">
+                  <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'}`}><Icon name="sparkles" className="w-4 h-4" /></span>
+                  <span className={`${isDark ? 'text-zinc-200' : 'text-zinc-700'} text-sm`}>{isEnglish ? 'Plan mode' : '计划模式'}</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={planModeEnabled}
+                  onClick={() => setPlanModeEnabled(prev => !prev)}
+                  className={`relative inline-flex h-6 w-10 items-center rounded-full transition-colors ${planModeEnabled ? 'bg-zinc-900' : isDark ? 'bg-white/20' : 'bg-zinc-200'}`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${planModeEnabled ? 'translate-x-5' : 'translate-x-1'}`}
+                  />
+                </button>
+              </div>
+              <div className={`mx-2 my-1 h-px ${isDark ? 'bg-white/10' : 'bg-zinc-100'}`} />
               <button
                 onClick={() => { setShowSourceMenu(true); setShowAttachMenu(false); }}
-                className={`w-full flex items-center gap-3 px-2.5 py-3 rounded-xl text-sm text-left transition-colors ${isDark ? 'hover:bg-white/10 text-zinc-200' : 'hover:bg-zinc-50 text-zinc-700'}`}
+                className={`w-full flex items-center justify-between px-2.5 py-3 rounded-xl text-sm text-left transition-colors ${isDark ? 'hover:bg-white/10 text-zinc-200' : 'hover:bg-zinc-50 text-zinc-700'}`}
               >
-                <span className="w-9 h-9 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center"><Icon name="database" className="w-4 h-4" /></span>
-                {isEnglish ? 'Configure sources' : '配置采集源'}
+                <span className="flex items-center gap-3">
+                  <span className={`w-9 h-9 rounded-xl flex items-center justify-center ${isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900'}`}><Icon name="layout" className="w-4 h-4" /></span>
+                  {isEnglish ? 'Plugins' : '插件'}
+                </span>
+                <Icon name="chevronRight" className={`w-4 h-4 ${isDark ? 'text-zinc-500' : 'text-zinc-400'}`} />
               </button>
             </div>
           )}
@@ -379,3 +421,10 @@ export const AgentComposer = ({ isDark, isEnglish, tierLabel, onOpenSettings, on
       </div>
   );
 };
+
+function inferModelIntelligence(modelId = '') {
+  const text = String(modelId).toLowerCase();
+  if (text.includes('flash') || text.includes('mini') || text.includes('nano')) return '高';
+  if (text.includes('pro') || text.includes('sonnet') || text.includes('gpt-5')) return '超高';
+  return '高';
+}

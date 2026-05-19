@@ -53,40 +53,52 @@ export const AgentMode = ({ theme = 'light', language = 'zh-CN', userTier = 'pro
     }, 1500);
   };
 
-  const handleNewConversation = () => {
+  const handleNewTask = () => {
     const id = `conv-${Date.now()}`;
-    const title = isEnglish ? 'New conversation' : '新建对话';
+    const title = isEnglish ? 'New task' : '开始新任务';
     setConversations(prev => [{ id, title, time: isEnglish ? 'Just now' : '刚刚', count: 1 }, ...prev]);
     setActiveConversationId(id);
     setMessages(createGreeting());
+    setMobileHistoryOpen(false);
   };
 
-  const handleSelectConversation = (conversation) => {
+  const handleSelectTask = (conversation) => {
     setActiveConversationId(conversation.id);
     setMobileHistoryOpen(false);
-    setMessages([
-      { id: Date.now(), type: 'ai', isGreeting: true, text: greetingText },
-      { id: Date.now() + 1, type: 'ai', text: isEnglish ? `Loaded conversation: ${conversation.title}` : `已切换到对话：${conversation.title}` },
-    ]);
+    setMessages(createGreeting());
+  };
+
+  const handleDeleteTask = (taskId) => {
+    setConversations(prev => {
+      const next = prev.filter(item => item.id !== taskId);
+      const fallback = next[0]?.id || null;
+      if (activeConversationId === taskId && fallback) {
+        setActiveConversationId(fallback);
+        setMessages(createGreeting());
+      }
+      return next;
+    });
   };
 
   const renderHistoryPanel = (compact = historyCollapsed, showToggle = true) => (
     <>
-      <button
-        onClick={handleNewConversation}
-        className={`w-full flex items-center ${compact ? 'justify-center px-0 h-10' : 'justify-center gap-2 px-4'} rounded-xl py-2.5 text-sm font-medium transition-colors ${isDark ? 'bg-white text-zinc-950 hover:bg-zinc-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}
-        title={isEnglish ? 'New chat' : '新建对话'}
-      >
-        <Icon name="plus" className="w-4 h-4" />
-        {!compact && (isEnglish ? 'New chat' : '新建对话')}
-      </button>
+      <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1'}`}>
+        <button
+          onClick={handleNewTask}
+          className={`w-full flex items-center ${compact ? 'justify-center px-0 h-10' : 'justify-center gap-2 px-4'} rounded-xl border py-2.5 text-sm font-medium transition-colors ${isDark ? 'border-white/10 bg-white/5 text-zinc-100 hover:bg-white/10' : 'border-zinc-200 bg-white text-zinc-900 hover:bg-zinc-50'}`}
+          title={isEnglish ? 'Start new task' : '开始新任务'}
+        >
+          <Icon name="plus" className="w-4 h-4" />
+          {!compact && (isEnglish ? 'Start new task' : '开始新任务')}
+        </button>
+      </div>
       <div className={`mt-4 flex items-center justify-between ${compact ? 'justify-center' : ''}`}>
-        {!compact && <span className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-zinc-500' : 'text-zinc-400'}`}>{isEnglish ? 'History' : '对话'}</span>}
+        {!compact && <span className={`text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-zinc-500' : 'text-zinc-400'}`}>{isEnglish ? 'Tasks' : '任务'}</span>}
         {showToggle && (
           <button
             onClick={() => setHistoryCollapsed(!historyCollapsed)}
             className={`rounded-lg p-1.5 transition-colors ${compact ? 'hidden lg:block' : ''} ${isDark ? 'text-zinc-500 hover:bg-white/10 hover:text-zinc-100' : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900'}`}
-            title={historyCollapsed ? (isEnglish ? 'Expand history' : '展开对话记录') : (isEnglish ? 'Collapse history' : '收起对话记录')}
+            title={historyCollapsed ? (isEnglish ? 'Expand task list' : '展开任务列表') : (isEnglish ? 'Collapse task list' : '收起任务列表')}
           >
             <Icon name={historyCollapsed ? 'chevronRight' : 'chevronLeft'} className="w-4 h-4" />
           </button>
@@ -94,21 +106,34 @@ export const AgentMode = ({ theme = 'light', language = 'zh-CN', userTier = 'pro
       </div>
       <div className={`mt-3 space-y-1 overflow-y-auto ${compact ? '' : 'pr-1'}`}>
         {conversations.map(item => (
-          <button
-            key={item.id}
-            onClick={() => handleSelectConversation(item)}
-            className={`w-full rounded-xl ${compact ? 'px-0 py-3 text-center' : 'px-3 py-2.5 text-left'} transition-colors ${activeConversationId === item.id ? isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900' : isDark ? 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100' : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`}
-            title={item.title}
-          >
-            {compact ? (
-              <Icon name="message" className="w-4 h-4 mx-auto" />
-            ) : (
-              <>
-                <span className="block truncate text-sm font-medium">{item.title}</span>
-                <span className="mt-1 block text-[11px] text-zinc-500">{item.time}</span>
-              </>
+          <div key={item.id} className="group relative">
+            <button
+              onClick={() => handleSelectTask(item)}
+              className={`w-full rounded-xl ${compact ? 'px-0 py-3 text-center' : 'px-3 py-2.5 text-left'} transition-colors ${activeConversationId === item.id ? isDark ? 'bg-white/10 text-zinc-100' : 'bg-zinc-100 text-zinc-900' : isDark ? 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100' : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900'}`}
+              title={item.title}
+            >
+              {compact ? (
+                <Icon name="message" className="w-4 h-4 mx-auto" />
+              ) : (
+                <>
+                  <span className="block truncate text-sm font-medium pr-8">{item.title}</span>
+                  <span className="mt-1 block text-[11px] text-zinc-500">{item.time}</span>
+                </>
+              )}
+            </button>
+            {!compact && (
+              <button
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleDeleteTask(item.id);
+                }}
+                className={`absolute right-2 top-2 rounded-md p-1 transition-colors ${isDark ? 'text-zinc-500 hover:bg-white/10 hover:text-zinc-100' : 'text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900'}`}
+                title={isEnglish ? 'Delete task' : '删除任务'}
+              >
+                <Icon name="trash" className="w-3.5 h-3.5" />
+              </button>
             )}
-          </button>
+          </div>
         ))}
       </div>
     </>
@@ -119,7 +144,7 @@ export const AgentMode = ({ theme = 'light', language = 'zh-CN', userTier = 'pro
       <button
         onClick={() => setMobileHistoryOpen(true)}
         className={`absolute left-0 top-5 z-30 h-9 w-9 rounded-r-lg border border-l-0 shadow-sm flex items-center justify-center transition-all duration-200 active:scale-95 ${isDark ? 'bg-white/10 border-white/15 text-zinc-200 hover:bg-white/15' : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}
-        title={isEnglish ? 'Open history' : '切换对话'}
+        title={isEnglish ? 'Open tasks' : '打开任务列表'}
       >
         <Icon name="layout" className="w-4 h-4" />
       </button>
@@ -128,7 +153,7 @@ export const AgentMode = ({ theme = 'light', language = 'zh-CN', userTier = 'pro
           <button className="drawer-backdrop absolute inset-0 bg-black/40" onClick={() => setMobileHistoryOpen(false)} aria-label="Close history" />
           <aside className={`drawer-panel absolute left-0 top-0 h-full w-[82vw] max-w-72 border-r px-4 py-5 shadow-2xl ${isDark ? 'bg-zinc-950 border-white/10' : 'bg-white border-zinc-200'}`}>
             <div className="mb-4 flex items-center justify-between">
-              <span className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Conversations' : '对话记录'}</span>
+              <span className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Work log' : '工作记录'}</span>
               <button onClick={() => setMobileHistoryOpen(false)} className={`rounded-lg p-1.5 ${isDark ? 'text-zinc-400 hover:bg-white/10' : 'text-zinc-500 hover:bg-zinc-100'}`}>
                 <Icon name="close" className="w-4 h-4" />
               </button>

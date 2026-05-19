@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Icon } from '../../components/ui/Icon';
 import { SelectBox } from '../../components/ui/SelectBox';
+import { getActiveModelConfig, loadModelSettings, validateInsightModelConfig } from '../../lib/modelSettings';
 import { getXhsApi } from '../../lib/xhsApi';
 import { XhsNoteViewer, getXhsCommentCount, getXhsImageSrc } from './XhsNoteViewer';
 import { loadXhsSafetySettings, loadXhsSafetyUsage, saveXhsSafetyUsage } from '../../lib/xhsSafety';
@@ -204,70 +205,261 @@ const PerceptionTab = ({ isEnglish = false, isDark = false }) => {
   );
 };
 
-const InsightTab = () => {
+const deriveKeywords = (note) => {
+  const keyword = String(note.keyword || '').trim();
+  return keyword ? [keyword] : [];
+};
+
+const metricValue = (value) => Number(value || 0);
+
+const sortNotes = (notes, sortBy) => {
+  const list = [...notes];
+  if (sortBy === 'likes') return list.sort((a, b) => metricValue(b.likes) - metricValue(a.likes));
+  if (sortBy === 'comments') return list.sort((a, b) => metricValue(getXhsCommentCount(b)) - metricValue(getXhsCommentCount(a)));
+  if (sortBy === 'collects') return list.sort((a, b) => metricValue(b.collects) - metricValue(a.collects));
+  if (sortBy === 'author') return list.sort((a, b) => String(a.author_name || '').localeCompare(String(b.author_name || ''), 'zh-Hans-CN'));
+  return list.sort((a, b) => metricValue(b.id) - metricValue(a.id));
+};
+
+const InsightTab = ({ isEnglish = false, isDark = false, onOpenSettings = () => {}, librarySnapshot = null }) => {
+  const [run, setRun] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const [selectedTopic, setSelectedTopic] = useState(null);
   const [businessInfo, setBusinessInfo] = useState('');
+  const [modelSettings, setModelSettings] = useState(() => loadModelSettings());
 
-  const topics = [
-    { id: 1, title: '痛点共鸣：月薪八千的精致穷', angle: '拆解伪精致背后的消费陷阱，引起打工人的身份共鸣，引入轻量副业推荐。', hotness: '92%', tag: '高转化' },
-    { id: 2, title: '经验分享：如何体面地拒绝无理加班', angle: '实用干货，以情景剧形式展示高情商话术，植入职场提升课。', hotness: '88%', tag: '易传播' },
-    { id: 3, title: '情绪宣泄：00后整顿职场的真与假', angle: '辩证看待标签化，结合热点事件给出客观评论，引发评论区站队争议。', hotness: '85%', tag: '强互动' },
-  ];
+  const api = getXhsApi();
+  const activeModel = getActiveModelConfig(modelSettings);
+  const modelError = validateInsightModelConfig(activeModel);
+  const canRun = !modelError && librarySnapshot?.noteIds?.length;
+  const runIsActive = run && ['queued', 'preparing', 'analyzing_keywords', 'reducing_topics'].includes(run.status);
+
+  useEffect(() => {
+    const onModelSettingsChanged = (event) => setModelSettings(event.detail || loadModelSettings());
+    window.addEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+    return () => window.removeEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+  }, []);
+
+  const loadLatestRun = async () => {
+    try {
+      const latest = await api.getLatestInsightRun();
+      if (latest) setRun(latest);
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadLatestRun();
+  }, []);
+
+  useEffect(() => {
+    if (!run?.run_id || !runIsActive) return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await api.getInsightRun(run.run_id);
+        setRun(next);
+      } catch (pollError) {
+        setError(pollError?.message || String(pollError));
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [run?.run_id, runIsActive]);
+
+  const startRun = async () => {
+    if (modelError) {
+      setError(modelError);
+      return;
+    }
+    if (!librarySnapshot?.noteIds?.length) {
+      setError(isEnglish ? 'No notes in the current library filter.' : '当前素材库筛选结果没有可分析的数据。');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const created = await api.createInsightRun({
+        note_ids: librarySnapshot.noteIds,
+        include_comments: librarySnapshot.includeComments,
+        filters_snapshot: librarySnapshot.filters,
+        model_config: activeModel
+      });
+      const detail = await api.getInsightRun(created.run_id);
+      setRun(detail);
+      setSelectedTopic(null);
+    } catch (runError) {
+      setError(runError?.message || String(runError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stageLabels = {
+    queued: isEnglish ? 'Queued' : '已排队',
+    preparing: isEnglish ? 'Preparing dataset' : '预处理中',
+    analyzing_keywords: isEnglish ? 'Analyzing keywords' : '关键词分析中',
+    reducing_topics: isEnglish ? 'Ranking topics' : '汇总排序中',
+    completed: isEnglish ? 'Completed' : '已完成',
+    failed: isEnglish ? 'Failed' : '失败'
+  };
 
   return (
     <div className="space-y-8 animate-in fade-in">
-      <header className="border-b border-zinc-200 pb-5">
-        <h2 className="text-2xl font-semibold text-zinc-900 tracking-tight">AI 智能洞察与选题</h2>
-        <p className="text-sm text-zinc-500 mt-2">基于最新采集的 345 条数据，大模型为您提炼出以下爆款预测选题。</p>
+      <header className={`border-b pb-5 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+        <h2 className={`text-2xl font-semibold tracking-tight ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'AI Insights and Topics' : 'AI 智能洞察与选题'}</h2>
+        <p className={`mt-2 text-sm ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Analyze the current library filter with the default model and turn structured evidence into ranked topic ideas.' : '基于当前素材库筛选结果，用默认模型做结构化分析，并输出可落地的选题排序。'}</p>
       </header>
 
-      {/* 选题卡片区 */}
-      <section>
-        <h3 className="text-xs font-semibold text-zinc-900 mb-4 uppercase tracking-wider">优选创意库</h3>
-        <div className="grid grid-cols-3 gap-6">
-          {topics.map(topic => (
-            <div 
-              key={topic.id} 
-              onClick={() => setSelectedTopic(topic.id)}
-              className={`border p-6 rounded-xl cursor-pointer transition-all duration-200 flex flex-col ${selectedTopic === topic.id ? 'border-zinc-900 bg-zinc-900 text-white shadow-md transform -translate-y-1' : 'border-zinc-200 bg-white hover:border-zinc-400'}`}
-            >
-              <div className="flex justify-between items-start mb-4">
-                <span className={`text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded ${selectedTopic === topic.id ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-100 text-zinc-500'}`}>Topic {topic.id}</span>
-                <div className="flex gap-2">
-                   <span className={`text-xs px-2 py-0.5 border rounded-full font-medium ${selectedTopic === topic.id ? 'border-zinc-700 text-zinc-300' : 'border-zinc-200 text-zinc-600'}`}>{topic.tag}</span>
-                   <span className={`text-xs px-2 py-0.5 rounded-full font-mono ${selectedTopic === topic.id ? 'bg-blue-600/20 text-blue-300' : 'bg-zinc-100 text-zinc-600'}`}>爆率 {topic.hotness}</span>
-                </div>
+      {(error || run?.error) && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error || run?.error}
+        </div>
+      )}
+
+      <section className={`rounded-xl border p-5 ${isDark ? 'border-white/10 bg-white/5' : 'border-zinc-200 bg-white'}`}>
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+          <div className="space-y-3">
+            <div className={`text-xs font-semibold uppercase tracking-wider ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{isEnglish ? 'Run summary' : '任务配置摘要'}</div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className={`rounded-lg border px-4 py-3 text-sm ${isDark ? 'border-white/10 bg-black/20 text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}`}>
+                <div className="text-xs text-zinc-500">{isEnglish ? 'Current filter' : '当前筛选条件'}</div>
+                <div className="mt-1 font-medium">{librarySnapshot?.filters?.query || librarySnapshot?.filters?.keyword || (isEnglish ? 'No keyword filter' : '未设置关键词筛选')}</div>
+                <div className="mt-1 text-xs text-zinc-500">{isEnglish ? `Category ${librarySnapshot?.filters?.category || 'all'} · Sort ${librarySnapshot?.filters?.sortBy || 'recent'}` : `分类 ${librarySnapshot?.filters?.category || 'all'} · 排序 ${librarySnapshot?.filters?.sortBy || 'recent'}`}</div>
               </div>
-              <h3 className={`text-lg font-medium mb-3 leading-tight ${selectedTopic === topic.id ? 'text-white' : 'text-zinc-900'}`}>{topic.title}</h3>
-              <p className={`text-sm leading-relaxed flex-1 ${selectedTopic === topic.id ? 'text-zinc-400' : 'text-zinc-500'}`}>{topic.angle}</p>
+              <div className={`rounded-lg border px-4 py-3 text-sm ${isDark ? 'border-white/10 bg-black/20 text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}`}>
+                <div className="text-xs text-zinc-500">{isEnglish ? 'Default model' : '默认模型'}</div>
+                <div className="mt-1 font-medium">{activeModel?.name || (isEnglish ? 'Not configured' : '未配置')}</div>
+                <div className="mt-1 text-xs text-zinc-500">{activeModel?.model || '-'}</div>
+              </div>
+              <div className={`rounded-lg border px-4 py-3 text-sm ${isDark ? 'border-white/10 bg-black/20 text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}`}>
+                <div className="text-xs text-zinc-500">{isEnglish ? 'Sample size' : '样本量'}</div>
+                <div className="mt-1 font-medium">{librarySnapshot?.noteIds?.length || 0} {isEnglish ? 'notes' : '条笔记'}</div>
+              </div>
+              <div className={`rounded-lg border px-4 py-3 text-sm ${isDark ? 'border-white/10 bg-black/20 text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}`}>
+                <div className="text-xs text-zinc-500">{isEnglish ? 'Comments' : '评论补强'}</div>
+                <div className="mt-1 font-medium">{librarySnapshot?.includeComments ? (isEnglish ? 'Included' : '已包含') : (isEnglish ? 'Disabled' : '未包含')}</div>
+              </div>
             </div>
-          ))}
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <button onClick={startRun} disabled={busy || !canRun} className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${isDark ? 'bg-white text-zinc-950 hover:bg-zinc-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}>
+              {busy || runIsActive ? <Icon name="loader" className="h-4 w-4" animate /> : <Icon name="sparkles" className="h-4 w-4" />}
+              {run ? (isEnglish ? 'Re-run analysis' : '重新分析') : (isEnglish ? 'Start analysis' : '开始分析')}
+            </button>
+            <button onClick={loadLatestRun} className={`inline-flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>
+              <Icon name="refresh" className="h-4 w-4" />
+              {isEnglish ? 'View latest result' : '查看上次结果'}
+            </button>
+            {modelError && (
+              <button onClick={() => onOpenSettings('models')} className="inline-flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-100">
+                <Icon name="settings" className="h-4 w-4" />
+                {isEnglish ? 'Open model settings' : '去配置模型'}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
-      {/* 业务融合区 */}
-      {selectedTopic && (
-        <section className="mt-4 pt-8 border-t border-zinc-200 animate-in slide-in-from-top-4">
-          <div className="flex justify-between items-end mb-4">
-            <div>
-              <h3 className="text-xs font-semibold text-zinc-900 uppercase tracking-wider">业务融合与指令下达</h3>
-              <p className="text-xs text-zinc-500 mt-1">补充人设与转化目标，让 AI 为您量身定做内容资产。</p>
-            </div>
-            <span className="text-xs font-mono text-zinc-400">已选中: Topic {selectedTopic}</span>
-          </div>
-          <div className="border border-zinc-200 rounded-xl bg-white overflow-hidden focus-within:border-zinc-900 transition-colors">
-            <textarea 
-              value={businessInfo}
-              onChange={(e) => setBusinessInfo(e.target.value)}
-              className="w-full p-5 text-sm focus:outline-none h-32 text-zinc-800 placeholder:text-zinc-400 resize-none bg-transparent leading-relaxed"
-              placeholder="请描述您的业务或人设。例如：我是一个有5年HR经验的职场博主，语气要专业且带点犀利，结尾顺便引出我的简历修改课程。"
-            ></textarea>
-            <div className="bg-zinc-50 px-5 py-3 border-t border-zinc-200 flex justify-between items-center">
-              <p className="text-[11px] text-zinc-400 flex items-center gap-1"><Icon name="bot" className="w-3 h-3"/> Aiden 将整合选题模型与您的业务指令进行深度生成</p>
-              <div className="flex gap-3">
-                <button className="px-4 py-2 text-sm font-medium text-zinc-600 hover:text-zinc-900 transition-colors">取消</button>
-                <button className="px-6 py-2 bg-zinc-900 text-white text-sm font-medium rounded hover:bg-zinc-800 transition-colors shadow-sm">进入内容创作工坊 →</button>
+      <section className={`rounded-xl border ${isDark ? 'border-white/10 bg-white/5' : 'border-zinc-200 bg-white'}`}>
+        <div className={`border-b px-5 py-4 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+          <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Analysis progress' : '分析进度'}</h3>
+        </div>
+        <div className="grid gap-3 p-5 md:grid-cols-4">
+          {['preparing', 'analyzing_keywords', 'reducing_topics', run?.status === 'failed' ? 'failed' : 'completed'].map((stage, index) => {
+            const active = run?.progress?.stage === stage || run?.status === stage;
+            const done = ['completed', 'failed'].includes(run?.status || '') || (stage === 'preparing' && ['analyzing_keywords', 'reducing_topics', 'completed'].includes(run?.status || '')) || (stage === 'analyzing_keywords' && ['reducing_topics', 'completed'].includes(run?.status || '')) || (stage === 'reducing_topics' && ['completed'].includes(run?.status || ''));
+            return (
+              <div key={`${stage}-${index}`} className={`rounded-lg border p-4 ${active ? (isDark ? 'border-white/20 bg-white/10' : 'border-zinc-900 bg-zinc-50') : isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-white'}`}>
+                <div className="flex items-center justify-between">
+                  <span className={`text-xs font-semibold uppercase tracking-wider ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>{stageLabels[stage]}</span>
+                  {active ? <Icon name="loader" className="h-4 w-4" animate /> : done ? <Icon name="check" className="h-4 w-4 text-emerald-500" /> : <span className="h-4 w-4 rounded-full border border-zinc-300" />}
+                </div>
+                <p className={`mt-3 text-sm ${isDark ? 'text-zinc-300' : 'text-zinc-600'}`}>{active ? run?.progress?.message || '-' : (stage === 'completed' ? (isEnglish ? 'Waiting for a successful run.' : '等待成功任务结果。') : '-')}</p>
               </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {!!run?.keyword_results?.length && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className={`text-sm font-semibold uppercase tracking-wider ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Keyword insights' : '关键词洞察'}</h3>
+            <span className="text-xs text-zinc-500">{run.keyword_results.length} {isEnglish ? 'groups' : '个分组'}</span>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {run.keyword_results.map((item) => (
+              <article key={item.keyword} className={`rounded-xl border p-5 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-white'}`}>
+                <div className="flex items-center justify-between">
+                  <h4 className={`text-lg font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{item.keyword}</h4>
+                  <span className={`rounded-full border px-2.5 py-1 text-xs ${isDark ? 'border-white/10 text-zinc-300' : 'border-zinc-200 text-zinc-600'}`}>{item.note_count} 条</span>
+                </div>
+                <p className="mt-3 text-xs text-zinc-500">{isEnglish ? `Avg likes ${item.avg_likes} · Avg comments ${item.avg_comments} · Avg saves ${item.avg_collects}` : `平均赞 ${item.avg_likes} · 平均评 ${item.avg_comments} · 平均藏 ${item.avg_collects}`}</p>
+                <div className="mt-4 space-y-3 text-sm">
+                  <div>
+                    <div className="font-medium text-zinc-500">{isEnglish ? 'Audience pains' : '用户痛点'}</div>
+                    <p className={`mt-1 leading-6 ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>{item.audience_pains.join(' / ') || '-'}</p>
+                  </div>
+                  <div>
+                    <div className="font-medium text-zinc-500">{isEnglish ? 'High-signal patterns' : '强信号表达'}</div>
+                    <p className={`mt-1 leading-6 ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>{item.high_signal_patterns.join(' / ') || '-'}</p>
+                  </div>
+                  <div>
+                    <div className="font-medium text-zinc-500">{isEnglish ? 'Comment signals' : '评论信号'}</div>
+                    <p className={`mt-1 leading-6 ${isDark ? 'text-zinc-300' : 'text-zinc-700'}`}>{item.comment_signals.join(' / ') || '-'}</p>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {!!run?.top_topics?.length && (
+        <section className="space-y-6">
+          <div>
+            <h3 className={`text-sm font-semibold uppercase tracking-wider ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Ranked topic ideas' : '最终选题榜'}</h3>
+            <p className="mt-1 text-xs text-zinc-500">{run.global_findings?.join(' · ')}</p>
+          </div>
+          <div className="grid gap-5 lg:grid-cols-3">
+            {run.top_topics.map((topic, index) => (
+              <button
+                key={`${topic.title}-${index}`}
+                onClick={() => setSelectedTopic(index)}
+                className={`rounded-xl border p-5 text-left transition-all ${selectedTopic === index ? (isDark ? 'border-white bg-white text-zinc-950' : 'border-zinc-900 bg-zinc-900 text-white') : (isDark ? 'border-white/10 bg-black/20 text-zinc-100 hover:border-white/20' : 'border-zinc-200 bg-white hover:border-zinc-300')}`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${selectedTopic === index ? 'bg-zinc-800/20 text-current' : 'bg-zinc-100 text-zinc-500'}`}>Topic {index + 1}</span>
+                  <span className={`text-xs font-mono ${selectedTopic === index ? 'text-current' : 'text-zinc-500'}`}>Score {topic.score}</span>
+                </div>
+                <h4 className="mt-4 text-lg font-semibold leading-7">{topic.title}</h4>
+                <p className={`mt-3 text-sm leading-6 ${selectedTopic === index ? 'text-current' : isDark ? 'text-zinc-300' : 'text-zinc-600'}`}>{topic.angle}</p>
+                <p className={`mt-3 text-xs leading-5 ${selectedTopic === index ? 'text-current' : 'text-zinc-500'}`}>{topic.evidence_summary}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {selectedTopic !== null && run?.top_topics?.[selectedTopic] && (
+        <section className={`rounded-xl border overflow-hidden ${isDark ? 'border-white/10 bg-white/5' : 'border-zinc-200 bg-white'}`}>
+          <div className={`border-b px-5 py-4 ${isDark ? 'border-white/10 bg-black/20' : 'border-zinc-200 bg-zinc-50'}`}>
+            <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? 'Business fusion' : '业务融合与指令下达'}</h3>
+          </div>
+          <div className="space-y-4 p-5">
+            <div className={`rounded-lg border p-4 text-sm ${isDark ? 'border-white/10 bg-black/20 text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700'}`}>
+              <div><span className="text-zinc-500">{isEnglish ? 'Why now: ' : '为什么现在做：'}</span>{run.top_topics[selectedTopic].why_now}</div>
+              <div className="mt-2"><span className="text-zinc-500">{isEnglish ? 'Audience: ' : '目标受众：'}</span>{run.top_topics[selectedTopic].target_audience}</div>
+              <div className="mt-2"><span className="text-zinc-500">{isEnglish ? 'Risk note: ' : '风险提醒：'}</span>{run.top_topics[selectedTopic].risk_note}</div>
+            </div>
+            <textarea
+              value={businessInfo}
+              onChange={(event) => setBusinessInfo(event.target.value)}
+              className={`h-32 w-full resize-none rounded-lg border p-4 text-sm outline-none ${isDark ? 'border-white/10 bg-black/20 text-zinc-100 placeholder:text-zinc-500' : 'border-zinc-200 bg-white text-zinc-900 placeholder:text-zinc-400'}`}
+              placeholder={isEnglish ? 'Describe your positioning, tone, or conversion target.' : '补充你的人设、语气或转化目标，例如：5年 HR 经验，语气专业犀利，结尾顺带引出简历修改服务。'}
+            />
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] text-zinc-500"><Icon name="bot" className="mr-1 inline h-3 w-3" />{isEnglish ? 'This topic is now ready for the creation workshop.' : '当前选题已可进入内容创作工坊继续生成。'}</p>
+              <button className={`rounded-md px-4 py-2 text-sm font-medium ${isDark ? 'bg-white text-zinc-950 hover:bg-zinc-200' : 'bg-zinc-900 text-white hover:bg-zinc-800'}`}>{isEnglish ? 'Enter creation workshop' : '进入内容创作工坊 →'}</button>
             </div>
           </div>
         </section>
@@ -463,7 +655,7 @@ const ReportTab = () => {
   );
 };
 
-const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = () => {}, collectionSubtab = 'collect' }) => {
+const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = () => {}, collectionSubtab = 'collect', onLibrarySnapshotChange = () => {} }) => {
   const [service, setService] = useState(null);
   const [accounts, setAccounts] = useState([]);
   const [selectedAccountId, setSelectedAccountId] = useState('');
@@ -480,6 +672,9 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
   const [results, setResults] = useState([]);
   const [notes, setNotes] = useState([]);
   const [noteQuery, setNoteQuery] = useState('');
+  const [libraryKeyword, setLibraryKeyword] = useState('');
+  const [libraryCategory, setLibraryCategory] = useState('all');
+  const [librarySortBy, setLibrarySortBy] = useState('recent');
   const [selectedNote, setSelectedNote] = useState(null);
   const [libraryView, setLibraryView] = useState('table');
   const [exportFormat, setExportFormat] = useState('csv');
@@ -518,7 +713,7 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
     const accountPayload = await api.listAccounts().catch(() => ({ items: [] }));
     setAccounts(accountPayload.items || []);
     if (!selectedAccountId && accountPayload.items?.[0]) setSelectedAccountId(String(accountPayload.items[0].id));
-    const notePayload = await api.listNotes({ q: noteQuery, page_size: 50 }).catch(() => ({ items: [] }));
+    const notePayload = await api.listNotes({ q: noteQuery, page_size: 200 }).catch(() => ({ items: [] }));
     setNotes(notePayload.items || []);
   };
 
@@ -666,6 +861,51 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
         ? `Safe mode on · ${activeSafetyUsage.collected || 0}/${xhsSafetySettings.dailyLimit} today · ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} min interval${xhsSafetySettings.autoRouteAccounts ? ' · auto routing' : ''}`
         : `安全采集已开启 · 今日 ${activeSafetyUsage.collected || 0}/${xhsSafetySettings.dailyLimit} · 建议 ${xhsSafetySettings.minIntervalMinutes}-${xhsSafetySettings.maxIntervalMinutes} 分钟/次${xhsSafetySettings.autoRouteAccounts ? ' · 自动切号' : ''}`)
     : (isEnglish ? 'Safe mode off' : '安全采集已关闭');
+  const commentStrategyText = isEnglish
+    ? 'Comments collect only the first page and prioritize top comments. Core note data finishes first, then comments continue in the background with random intervals.'
+    : '评论只抓第一页，优先抓前排评论。先完成笔记主体采集，再补评论，评论部分按随机间隔慢慢采集。';
+  const libraryCategoryOptions = [
+    { value: 'all', label: isEnglish ? 'All types' : '全部类型' },
+    { value: 'high-like', label: isEnglish ? 'High likes' : '高赞' },
+    { value: 'high-comment', label: isEnglish ? 'High comments' : '高评' },
+    { value: 'high-save', label: isEnglish ? 'High saves' : '高藏' }
+  ];
+  const librarySortOptions = [
+    { value: 'recent', label: isEnglish ? 'Latest first' : '最新入库' },
+    { value: 'likes', label: isEnglish ? 'Likes' : '按点赞' },
+    { value: 'comments', label: isEnglish ? 'Comments' : '按评论' },
+    { value: 'collects', label: isEnglish ? 'Saves' : '按收藏' },
+    { value: 'author', label: isEnglish ? 'Author' : '按作者' }
+  ];
+  const keywordPool = Array.from(new Set(notes.flatMap((note) => deriveKeywords(note)))).slice(0, 20);
+  const filteredNotes = sortNotes(
+    notes.filter((note) => {
+      const likes = metricValue(note.likes);
+      const comments = metricValue(getXhsCommentCount(note));
+      const collects = metricValue(note.collects);
+      const keywords = deriveKeywords(note);
+      const categoryPass = libraryCategory === 'all'
+        || (libraryCategory === 'high-like' && likes >= 500)
+        || (libraryCategory === 'high-comment' && comments >= 100)
+        || (libraryCategory === 'high-save' && collects >= 100);
+      const keywordPass = !libraryKeyword || keywords.includes(libraryKeyword);
+      return categoryPass && keywordPass;
+    }),
+    librarySortBy
+  );
+
+  useEffect(() => {
+    onLibrarySnapshotChange({
+      noteIds: filteredNotes.map((note) => note.id).filter(Boolean),
+      includeComments: true,
+      filters: {
+        query: noteQuery,
+        category: libraryCategory,
+        sortBy: librarySortBy,
+        keyword: libraryKeyword
+      }
+    });
+  }, [filteredNotes, noteQuery, libraryCategory, librarySortBy, libraryKeyword, onLibrarySnapshotChange]);
 
   return (
     <div className="space-y-6 animate-in fade-in">
@@ -750,6 +990,9 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
                 <input type="checkbox" checked={fetchComments} onChange={(event) => setFetchComments(event.target.checked)} className="accent-zinc-900" />
                 {isEnglish ? 'Comments' : '评论'}
               </label>
+              <span className={`rounded-full border px-2.5 py-1 ${isDark ? 'border-white/10 bg-white/5 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>
+                {commentStrategyText}
+              </span>
               {mode === 'search' && (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="w-32">
@@ -791,7 +1034,8 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
       )}
 
       {workspaceTab === 'library' && <section className={`${card} overflow-hidden`}>
-        <div className={`flex flex-wrap items-center gap-3 border-b px-5 py-4 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+        <div className={`space-y-4 border-b px-5 py-4 ${isDark ? 'border-white/10' : 'border-zinc-200'}`}>
+          <div className="flex flex-wrap items-center gap-3">
           <div>
             <h3 className={`text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{isEnglish ? `Material library (${notes.length})` : `素材库（${notes.length}）`}</h3>
           </div>
@@ -806,10 +1050,36 @@ const XhsCollectionTab = ({ isEnglish = false, isDark = false, onOpenSettings = 
           </div>
           <button className={`${ghostButton} h-10`} onClick={refreshAll}>{isEnglish ? 'Search' : '搜索'}</button>
           <button className={`${ghostButton} h-10`} onClick={exportSelected}>{isEnglish ? 'Export' : '导出'}</button>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-36">
+              <SelectBox options={librarySortOptions} value={librarySortBy} onChange={setLibrarySortBy} isDark={isDark} />
+            </div>
+            <div className="w-32">
+              <SelectBox options={libraryCategoryOptions} value={libraryCategory} onChange={setLibraryCategory} isDark={isDark} />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setLibraryKeyword('')}
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${!libraryKeyword ? isDark ? 'border-white bg-white text-zinc-950' : 'border-zinc-900 bg-zinc-900 text-white' : isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-zinc-50'}`}
+              >
+                {isEnglish ? 'All keywords' : '全部关键词'}
+              </button>
+              {keywordPool.map((item) => (
+                <button
+                  key={item}
+                  onClick={() => setLibraryKeyword(item)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium ${libraryKeyword === item ? isDark ? 'border-white bg-white text-zinc-950' : 'border-zinc-900 bg-zinc-900 text-white' : isDark ? 'border-white/10 text-zinc-300 hover:bg-white/10' : 'border-zinc-200 text-zinc-600 hover:bg-zinc-50'}`}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
         {libraryView === 'table'
-          ? <XhsNoteTable notes={notes} isDark={isDark} onOpen={openNote} />
-          : <XhsNoteCards notes={notes} isDark={isDark} onOpen={openNote} />}
+          ? <XhsNoteTable notes={filteredNotes} isDark={isDark} onOpen={openNote} />
+          : <XhsNoteCards notes={filteredNotes} isDark={isDark} onOpen={openNote} />}
       </section>}
 
       {workspaceTab === 'accounts' && (
@@ -863,9 +1133,11 @@ const XhsNoteTable = ({ notes, isDark, onOpen }) => (
       <thead className={`${isDark ? 'bg-zinc-950 text-zinc-500 border-white/10' : 'bg-zinc-50 text-zinc-500 border-zinc-200'} border-b text-xs uppercase tracking-wider`}>
         <tr>
           <th className="px-5 py-3 font-medium">Title</th>
+          <th className="px-5 py-3 font-medium">Keyword</th>
           <th className="px-5 py-3 font-medium">Author</th>
-          <th className="px-5 py-3 font-medium">Engagement</th>
-          <th className="px-5 py-3 font-medium">URL</th>
+          <th className="px-5 py-3 font-medium">Likes</th>
+          <th className="px-5 py-3 font-medium">Comments</th>
+          <th className="px-5 py-3 font-medium">Collects</th>
           <th className="px-5 py-3 font-medium text-right">Action</th>
         </tr>
       </thead>
@@ -873,17 +1145,44 @@ const XhsNoteTable = ({ notes, isDark, onOpen }) => (
         {notes.map((note) => (
           <tr key={note.id || note.note_id} className={isDark ? 'hover:bg-white/10' : 'hover:bg-zinc-50'}>
             <td className="max-w-[260px] truncate px-5 py-3 font-medium">{note.title || note.note_id}</td>
+            <td className="px-5 py-3">
+              <div className="flex flex-wrap gap-1.5">
+                {deriveKeywords(note).map((word) => (
+                  <span key={word} className={`rounded-full border px-2 py-0.5 text-[11px] ${isDark ? 'border-white/10 bg-white/5 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>{word}</span>
+                ))}
+              </div>
+            </td>
             <td className="px-5 py-3 text-zinc-500">{note.author_name || '-'}</td>
-            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-zinc-500">{note.likes || 0} 赞 / {getXhsCommentCount(note)} 评 / {note.collects || 0} 藏</td>
-            <td className="max-w-[260px] truncate px-5 py-3 font-mono text-xs text-zinc-500">{note.note_url || '-'}</td>
+            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-zinc-500">{note.likes || 0}</td>
+            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-zinc-500">{getXhsCommentCount(note)}</td>
+            <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-zinc-500">{note.collects || 0}</td>
             <td className="px-5 py-3 text-right">
-              <button onClick={() => onOpen(note.id)} className="text-xs font-medium text-blue-600 hover:text-blue-800">查看</button>
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => onOpen(note.id)}
+                  className={`rounded-md border p-2 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}
+                  title="查看"
+                >
+                  <Icon name="eye" className="h-4 w-4" />
+                </button>
+                {note.note_url && (
+                  <a
+                    href={note.note_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={`rounded-md border p-2 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}
+                    title="原文"
+                  >
+                    <Icon name="external" className="h-4 w-4" />
+                  </a>
+                )}
+              </div>
             </td>
           </tr>
         ))}
         {!notes.length && (
           <tr>
-            <td colSpan={5} className="px-5 py-8 text-center text-sm text-zinc-500">暂无数据</td>
+            <td colSpan={7} className="px-5 py-8 text-center text-sm text-zinc-500">暂无数据</td>
           </tr>
         )}
       </tbody>
@@ -905,14 +1204,19 @@ const XhsNoteCards = ({ notes, isDark, onOpen }) => (
         <div className="space-y-2 p-3">
           <h3 className={`line-clamp-2 min-h-10 text-sm font-semibold ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>{note.title || note.note_id}</h3>
           <p className="truncate text-xs text-zinc-500">{note.author_name || '-'}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {deriveKeywords(note).map((word) => (
+              <span key={word} className={`rounded-full border px-2 py-0.5 text-[11px] ${isDark ? 'border-white/10 bg-white/5 text-zinc-300' : 'border-zinc-200 bg-zinc-50 text-zinc-600'}`}>{word}</span>
+            ))}
+          </div>
           <div className="flex items-center gap-3 text-xs text-zinc-500">
             <span>{note.likes || 0} 赞</span>
             <span>{note.collects || 0} 藏</span>
             <span>{getXhsCommentCount(note)} 评</span>
           </div>
           <div className="flex gap-2">
-            <button onClick={() => onOpen(note.id)} className={`rounded-md border px-3 py-1.5 text-xs font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>查看</button>
-            {note.note_url && <a href={note.note_url} target="_blank" rel="noreferrer" className={`rounded-md border px-3 py-1.5 text-xs font-medium ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`}>原文</a>}
+            <button onClick={() => onOpen(note.id)} className={`rounded-md border p-2 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`} title="查看"><Icon name="eye" className="h-4 w-4" /></button>
+            {note.note_url && <a href={note.note_url} target="_blank" rel="noreferrer" className={`rounded-md border p-2 ${isDark ? 'border-white/10 text-zinc-200 hover:bg-white/10' : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50'}`} title="原文"><Icon name="external" className="h-4 w-4" /></a>}
           </div>
         </div>
       </article>
@@ -961,6 +1265,7 @@ export const DashboardMode = ({ language = 'zh-CN', theme = 'light', onOpenSetti
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [collectionSubtabsCollapsed, setCollectionSubtabsCollapsed] = useState(true);
   const [collectionSubtab, setCollectionSubtab] = useState('collect');
+  const [librarySnapshot, setLibrarySnapshot] = useState({ noteIds: [], includeComments: true, filters: { query: '', category: 'all', sortBy: 'recent', keyword: '' } });
   const isEnglish = language.startsWith('en');
   const isDark = theme === 'dark';
 
@@ -1038,8 +1343,8 @@ export const DashboardMode = ({ language = 'zh-CN', theme = 'light', onOpenSetti
       </div>
       <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-12">
         <div key={activeTab} className="tab-view max-w-6xl mx-auto h-full">
-          {activeTab === 'perception' && <XhsCollectionTab isEnglish={isEnglish} isDark={isDark} onOpenSettings={onOpenSettings} collectionSubtab={collectionSubtab} />}
-          {activeTab === 'insight' && <InsightTab />}
+          {activeTab === 'perception' && <XhsCollectionTab isEnglish={isEnglish} isDark={isDark} onOpenSettings={onOpenSettings} collectionSubtab={collectionSubtab} onLibrarySnapshotChange={setLibrarySnapshot} />}
+          {activeTab === 'insight' && <InsightTab isEnglish={isEnglish} isDark={isDark} onOpenSettings={onOpenSettings} librarySnapshot={librarySnapshot} />}
           {activeTab === 'creation' && <CreationTab />}
           {activeTab === 'engage' && <EngageTab isDark={isDark} />}
           {activeTab === 'report' && <ReportTab />}

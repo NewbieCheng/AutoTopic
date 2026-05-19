@@ -147,52 +147,20 @@ export class XhsPcApi {
     const parsed = new URL(url);
     const noteId = parsed.pathname.split('/').filter(Boolean).pop() || '';
     const xsecToken = parsed.searchParams.get('xsec_token') || '';
-    const comments = await this.getNoteAllOutComment(noteId, xsecToken, cookiesStr);
-    for (const comment of comments) await this.fillInnerComments(comment, xsecToken, cookiesStr);
-    return comments;
+    return this.getNoteFirstPageComment(noteId, xsecToken, cookiesStr);
   }
 
-  private async getNoteAllOutComment(noteId: string, xsecToken: string, cookiesStr: string): Promise<any[]> {
-    let cursor = '';
-    const comments: any[] = [];
-    for (;;) {
-      const api = spliceUrl('/api/sns/web/v2/comment/page', {
-        note_id: noteId,
-        cursor,
-        top_comment_id: '',
-        image_formats: 'jpg,webp,avif',
-        xsec_token: xsecToken
-      });
-      const payload = await this.get(api, cookiesStr);
-      const data = payload.data || {};
-      comments.push(...(data.comments || []));
-      cursor = String(data.cursor || '');
-      if (!data.has_more || !(data.comments || []).length) break;
-    }
-    return comments;
-  }
-
-  private async fillInnerComments(comment: any, xsecToken: string, cookiesStr: string): Promise<void> {
-    if (!comment?.sub_comment_has_more) return;
-    let cursor = comment.sub_comment_cursor || '';
-    const subComments = comment.sub_comments || [];
-    for (;;) {
-      const api = spliceUrl('/api/sns/web/v2/comment/sub/page', {
-        note_id: comment.note_id,
-        root_comment_id: comment.id,
-        num: '10',
-        cursor,
-        image_formats: 'jpg,webp,avif',
-        top_comment_id: '',
-        xsec_token: xsecToken
-      });
-      const payload = await this.get(api, cookiesStr);
-      const data = payload.data || {};
-      subComments.push(...(data.comments || []));
-      cursor = String(data.cursor || '');
-      if (!data.has_more || !(data.comments || []).length) break;
-    }
-    comment.sub_comments = subComments;
+  private async getNoteFirstPageComment(noteId: string, xsecToken: string, cookiesStr: string): Promise<any[]> {
+    const api = spliceUrl('/api/sns/web/v2/comment/page', {
+      note_id: noteId,
+      cursor: '',
+      top_comment_id: '',
+      image_formats: 'jpg,webp,avif',
+      xsec_token: xsecToken
+    });
+    const payload = await this.get(api, cookiesStr);
+    const data = payload.data || {};
+    return data.comments || [];
   }
 
   private async get(api: string, cookiesStr: string): Promise<any> {

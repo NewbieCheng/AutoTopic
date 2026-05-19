@@ -13,7 +13,7 @@
     "dev:core": "tsx src/cli/cli.ts",
     "build": "npm run typecheck && npm run build:renderer && npm run build:node",
     "build:renderer": "vite build",
-    "build:node": "tsup src/electron/main.ts src/electron/preload.ts src/cli/cli.ts --format esm --target node20 --splitting false --clean --out-dir dist-node && node scripts/copy-node-builds.mjs",
+    "build:node": "tsup src/electron/main.ts src/electron/preload.ts src/cli/cli.ts --format esm --target node20 --splitting false --clean --external electron --out-dir dist-node && node scripts/copy-node-builds.mjs",
     "typecheck": "tsc --noEmit",
     "package": "npm run build && electron-builder",
     "package:win": "npm run build && electron-builder --win nsis",

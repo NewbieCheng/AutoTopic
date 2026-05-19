@@ -181,6 +181,7 @@ export interface XhsNote {
   title: string;
   content: string;
   author_name: string;
+  keyword?: string;
   likes?: number;
   collects?: number;
   comments?: number;
@@ -215,3 +216,82 @@ export interface XhsPaginated<T> {
   page: number;
   page_size: number;
 }
+
+export const ModelConfigSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  provider: z.enum(['custom_openai', 'custom_anthropic']),
+  baseUrl: z.string().default(''),
+  apiKey: z.string().default(''),
+  model: z.string().default('')
+});
+
+export const ModelSettingsSchema = z.object({
+  configs: z.array(ModelConfigSchema).default([]),
+  activeId: z.string().default(''),
+  smartRouting: z.boolean().default(true)
+});
+
+export const InsightRunCreateRequestSchema = z.object({
+  note_ids: z.array(z.number().int().positive()).min(1),
+  include_comments: z.boolean().default(true),
+  filters_snapshot: z.object({
+    query: z.string().default(''),
+    category: z.string().default('all'),
+    sortBy: z.string().default('recent'),
+    keyword: z.string().default('')
+  }),
+  model_config: ModelConfigSchema
+});
+
+export const InsightTopicCandidateSchema = z.object({
+  title: z.string(),
+  angle: z.string(),
+  why_now: z.string(),
+  target_audience: z.string(),
+  evidence_summary: z.string(),
+  score: z.number(),
+  risk_note: z.string()
+});
+
+export const InsightKeywordResultSchema = z.object({
+  keyword: z.string(),
+  note_count: z.number().int().nonnegative(),
+  comment_count: z.number().int().nonnegative(),
+  avg_likes: z.number().nonnegative(),
+  avg_comments: z.number().nonnegative(),
+  avg_collects: z.number().nonnegative(),
+  audience_pains: z.array(z.string()).default([]),
+  high_signal_patterns: z.array(z.string()).default([]),
+  comment_signals: z.array(z.string()).default([]),
+  topic_candidates: z.array(InsightTopicCandidateSchema).default([])
+});
+
+export const InsightRunResultSchema = z.object({
+  run_id: z.string(),
+  status: z.enum(['queued', 'preparing', 'analyzing_keywords', 'reducing_topics', 'completed', 'failed']),
+  created_at: z.string(),
+  updated_at: z.string(),
+  filters_snapshot: InsightRunCreateRequestSchema.shape.filters_snapshot,
+  include_comments: z.boolean(),
+  model_config: ModelConfigSchema.pick({ id: true, name: true, provider: true, baseUrl: true, model: true }),
+  total_notes: z.number().int().nonnegative().default(0),
+  total_keywords: z.number().int().nonnegative().default(0),
+  progress: z.object({
+    stage: z.string(),
+    completed_keywords: z.number().int().nonnegative().default(0),
+    total_keywords: z.number().int().nonnegative().default(0),
+    message: z.string().default('')
+  }),
+  keyword_results: z.array(InsightKeywordResultSchema).default([]),
+  top_topics: z.array(InsightTopicCandidateSchema).default([]),
+  global_findings: z.array(z.string()).default([]),
+  error: z.string().optional()
+});
+
+export type ModelConfig = z.infer<typeof ModelConfigSchema>;
+export type ModelSettings = z.infer<typeof ModelSettingsSchema>;
+export type InsightRunCreateRequest = z.infer<typeof InsightRunCreateRequestSchema>;
+export type InsightTopicCandidate = z.infer<typeof InsightTopicCandidateSchema>;
+export type InsightKeywordResult = z.infer<typeof InsightKeywordResultSchema>;
+export type InsightRunResult = z.infer<typeof InsightRunResultSchema>;

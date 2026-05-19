@@ -25,7 +25,11 @@ export function getXhsApi() {
     listTags: () => request('/api/tags'),
     tagNotes: (payload: unknown) => request('/api/notes/batch-tag', { method: 'POST', body: payload }),
     deleteNotes: (payload: { note_ids: number[] }) => request('/api/notes', { method: 'DELETE', body: payload }),
-    exportNotes: (payload: { note_ids: number[]; format?: 'json' | 'csv'; export_dir?: string }) => request(`/api/notes/export?format=${payload.format || 'csv'}`, { method: 'POST', body: payload })
+    exportNotes: (payload: { note_ids: number[]; format?: 'json' | 'csv'; export_dir?: string }) => request(`/api/notes/export?format=${payload.format || 'csv'}`, { method: 'POST', body: payload }),
+    testModelConnection: (payload: unknown) => request('/api/models/test', { method: 'POST', body: payload }),
+    createInsightRun: (payload: unknown) => request('/api/insights/runs', { method: 'POST', body: payload }),
+    getInsightRun: (runId: string) => request(`/api/insights/runs/${runId}`),
+    getLatestInsightRun: () => request('/api/insights/runs/latest')
   };
 }
 

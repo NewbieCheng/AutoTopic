@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { Icon } from '../../components/ui/Icon';
 import { SelectBox } from '../../components/ui/SelectBox';
 import { LANGUAGE_OPTIONS, THEME_PRESETS, USER_TIER_OPTIONS } from '../../lib/constants';
+import { getActiveModelConfig, loadModelSettings, saveModelSettings } from '../../lib/modelSettings';
 import { getXhsApi } from '../../lib/xhsApi';
 import { DEFAULT_XHS_SAFETY_SETTINGS, loadXhsSafetySettings, saveXhsSafetySettings } from '../../lib/xhsSafety';
 
@@ -21,14 +22,8 @@ export const SettingsPanel = ({
 }) => {
   // 支持配置多个AI引擎，预设多种兼容 OpenAI 的模型（如 DeepSeek 等）
   const [settingsTab, setSettingsTab] = useState(initialTab);
-  const [configs, setConfigs] = useState([
-    { id: '1', name: 'OpenAI (GPT-4o)', provider: 'custom_openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o' },
-    { id: '2', name: 'DeepSeek (V3-Chat)', provider: 'custom_openai', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat' },
-    { id: '3', name: 'DeepSeek (R1-Reasoning)', provider: 'custom_openai', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-reasoner' },
-    { id: '4', name: 'Anthropic (Claude-3.5)', provider: 'custom_anthropic', baseUrl: 'https://api.anthropic.com', apiKey: '', model: 'claude-3-5-sonnet' }
-  ]);
-  const [activeId, setActiveId] = useState('1');
-  const [smartRouting, setSmartRouting] = useState(true);
+  const [modelSettings, setModelSettings] = useState(() => loadModelSettings());
+  const [editingId, setEditingId] = useState(() => loadModelSettings().activeId);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [voiceMode, setVoiceMode] = useState('voice');
   const [voiceLanguage, setVoiceLanguage] = useState('en-US');
@@ -68,8 +63,12 @@ export const SettingsPanel = ({
   const [xhsSafetySettings, setXhsSafetySettings] = useState(() => loadXhsSafetySettings());
   const [xhsAccountExpanded, setXhsAccountExpanded] = useState(false);
   const [xhsSafetyExpanded, setXhsSafetyExpanded] = useState(false);
+  const [modelTestBusy, setModelTestBusy] = useState(false);
+  const [modelTestError, setModelTestError] = useState('');
+  const [modelTestStatus, setModelTestStatus] = useState('');
 
-  const activeConfig = configs.find(c => c.id === activeId) || configs[0];
+  const { configs, activeId, smartRouting } = modelSettings;
+  const activeConfig = configs.find((config) => config.id === editingId) || getActiveModelConfig(modelSettings) || configs[0];
   const activeTheme = themePresets.find(theme => theme.id === themeName) || themePresets[0];
   const isEnglish = language.startsWith('en');
   const isDark = theme === 'dark';
@@ -78,6 +77,18 @@ export const SettingsPanel = ({
   useEffect(() => {
     setSettingsTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    const onModelSettingsChanged = (event) => setModelSettings(event.detail || loadModelSettings());
+    window.addEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+    return () => window.removeEventListener('autopic:modelSettingsChanged', onModelSettingsChanged);
+  }, []);
+
+  useEffect(() => {
+    if (!configs.some((config) => config.id === editingId)) {
+      setEditingId(activeId || configs[0]?.id || '');
+    }
+  }, [configs, editingId, activeId]);
 
   const refreshXhsAccounts = async () => {
     setXhsError('');
@@ -244,11 +255,45 @@ export const SettingsPanel = ({
   };
 
   const updateConfig = (key, value) => {
-    setConfigs(configs.map(c => c.id === activeId ? { ...c, [key]: value } : c));
+    setModelSettings((current) => saveModelSettings({
+      ...current,
+      configs: current.configs.map((config) => config.id === editingId ? { ...config, [key]: value } : config)
+    }));
   };
 
   const updateXhsSafetySettings = (patch) => {
     setXhsSafetySettings(saveXhsSafetySettings({ ...xhsSafetySettings, ...patch }));
+  };
+
+  const testModelConnection = async () => {
+    if (!activeConfig) return;
+    setModelTestBusy(true);
+    setModelTestError('');
+    setModelTestStatus('');
+    try {
+      const payload = {
+        provider: activeConfig.provider,
+        baseUrl: activeConfig.baseUrl,
+        apiKey: activeConfig.apiKey,
+        model: activeConfig.model
+      };
+      let result;
+      try {
+        result = await getXhsApi().testModelConnection(payload);
+      } catch (error) {
+        const message = error?.message || String(error);
+        if (/not found|failed to fetch|networkerror/i.test(message)) {
+          result = await testModelConnectionInBrowser(payload);
+        } else {
+          throw error;
+        }
+      }
+      setModelTestStatus(`${result?.message || '连接成功。'}${result?.latency_ms ? ` ${result.latency_ms} ms` : ''}`);
+    } catch (error) {
+      setModelTestError(error?.message || String(error));
+    } finally {
+      setModelTestBusy(false);
+    }
   };
 
   const resetXhsSafetySettings = () => {
@@ -257,15 +302,19 @@ export const SettingsPanel = ({
   
   const handleAddConfig = () => {
     const newId = Date.now().toString();
-    setConfigs([...configs, { id: newId, name: '新建自定义引擎', provider: 'custom_openai', baseUrl: '', apiKey: '', model: '' }]);
-    setActiveId(newId);
+    setModelSettings((current) => saveModelSettings({
+      ...current,
+      configs: [...current.configs, { id: newId, name: '新建自定义引擎', provider: 'custom_openai', baseUrl: '', apiKey: '', model: '' }],
+    }));
+    setEditingId(newId);
   };
 
   const handleDeleteConfig = () => {
     if (configs.length <= 1) return;
-    const newConfigs = configs.filter(c => c.id !== activeId);
-    setConfigs(newConfigs);
-    setActiveId(newConfigs[0].id);
+    const newConfigs = configs.filter(c => c.id !== editingId);
+    const nextDefaultId = activeId === editingId ? newConfigs[0].id : activeId;
+    setModelSettings((current) => saveModelSettings({ ...current, configs: newConfigs, activeId: nextDefaultId }));
+    setEditingId(newConfigs[0].id);
   };
 
   const providerOptions = [
@@ -475,10 +524,20 @@ export const SettingsPanel = ({
           <div className="flex justify-between items-end">
             <h3 className="text-sm font-bold text-zinc-900 uppercase tracking-widest flex items-center gap-2"><Icon name="bot" className="w-4 h-4"/> 模型引擎配置</h3>
             <label className="flex items-center gap-2 text-xs font-medium text-zinc-600 cursor-pointer hover:text-zinc-900 transition-colors">
-              <input type="checkbox" checked={smartRouting} onChange={(e)=>setSmartRouting(e.target.checked)} className="accent-zinc-900 w-3.5 h-3.5"/>
+              <input
+                type="checkbox"
+                checked={smartRouting}
+                onChange={(e)=>setModelSettings((current) => saveModelSettings({ ...current, smartRouting: e.target.checked }))}
+                className="accent-zinc-900 w-3.5 h-3.5"
+              />
               启用智能切换 (故障转移)
             </label>
           </div>
+          {(modelTestError || modelTestStatus) && (
+            <div className={`rounded-lg border px-4 py-3 text-sm ${modelTestError ? 'border-red-200 bg-red-50 text-red-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+              {modelTestError || modelTestStatus}
+            </div>
+          )}
           <div className="border border-zinc-200 rounded-xl p-6 bg-white shadow-sm space-y-5">
             <div>
               <div className="flex justify-between items-center mb-2">
@@ -488,9 +547,9 @@ export const SettingsPanel = ({
               <div className="flex gap-2">
                 <div className="flex-1">
                   <SelectBox 
-                    options={configs.map(c => ({ value: c.id, label: c.name + (c.id === activeId ? ' (当前)' : '') }))} 
-                    value={activeId} 
-                    onChange={setActiveId} 
+                    options={configs.map(c => ({ value: c.id, label: c.name + (c.id === activeId ? ' (默认)' : '') }))} 
+                    value={editingId} 
+                    onChange={setEditingId} 
                     isDark={isDark}
                   />
                 </div>
@@ -507,6 +566,19 @@ export const SettingsPanel = ({
               <input type="text" value={activeConfig.name} onChange={(e) => updateConfig('name', e.target.value)} placeholder="例如: 核心推理引擎 DeepSeek" className="w-full border border-zinc-200 rounded-md px-3 py-2 text-sm text-zinc-800 bg-white focus:outline-none focus:border-zinc-900 shadow-sm transition-colors" />
             </div>
 
+            <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm text-zinc-700">
+              <div>
+                <div className="font-medium text-zinc-900">默认洞察模型</div>
+                <div className="mt-1 text-xs text-zinc-500">分析与选题会直接使用当前默认模型，不在洞察页重复切换。</div>
+              </div>
+              <button
+                onClick={() => setModelSettings((current) => saveModelSettings({ ...current, activeId: activeConfig.id }))}
+                className={`rounded-md px-3 py-2 text-xs font-medium transition-colors ${activeId === activeConfig.id ? 'bg-zinc-900 text-white' : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'}`}
+              >
+                {activeId === activeConfig.id ? '当前默认' : '设为默认'}
+              </button>
+            </div>
+
             <div>
               <label className="block text-sm font-medium text-zinc-700 mb-2">服务协议类型</label>
               <SelectBox 
@@ -520,11 +592,11 @@ export const SettingsPanel = ({
             <div className="animate-in fade-in slide-in-from-top-2 space-y-5 border-l-2 border-zinc-900 pl-4 ml-1">
               <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1.5 uppercase tracking-wider">Base URL</label>
-                <input type="text" value={activeConfig.baseUrl} onChange={(e) => updateConfig('baseUrl', e.target.value)} placeholder={activeConfig.provider === 'custom_openai' ? "例如: https://api.deepseek.com/v1" : "例如: https://api.anthropic.com"} className="w-full border border-zinc-200 rounded-md px-3 py-2 text-sm text-zinc-800 bg-white focus:outline-none focus:border-zinc-900 shadow-sm transition-colors" />
+                <input type="text" value={activeConfig.baseUrl} onChange={(e) => updateConfig('baseUrl', e.target.value)} placeholder={activeConfig.provider === 'custom_openai' ? "例如: https://api.deepseek.com" : "例如: https://api.anthropic.com"} className="w-full border border-zinc-200 rounded-md px-3 py-2 text-sm text-zinc-800 bg-white focus:outline-none focus:border-zinc-900 shadow-sm transition-colors" />
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1.5 uppercase tracking-wider">模型名称 (Model ID)</label>
-                <input type="text" value={activeConfig.model} onChange={(e) => updateConfig('model', e.target.value)} placeholder={activeConfig.provider === 'custom_openai' ? "例如: deepseek-chat, deepseek-reasoner, gpt-4o" : "例如: claude-3-5-sonnet-20240620"} className="w-full border border-zinc-200 rounded-md px-3 py-2 text-sm text-zinc-800 bg-white focus:outline-none focus:border-zinc-900 shadow-sm transition-colors" />
+                <input type="text" value={activeConfig.model} onChange={(e) => updateConfig('model', e.target.value)} placeholder={activeConfig.provider === 'custom_openai' ? "例如: deepseek-v4-flash, deepseek-v4-pro, gpt-5.2" : "例如: claude-sonnet-4-20250514"} className="w-full border border-zinc-200 rounded-md px-3 py-2 text-sm text-zinc-800 bg-white focus:outline-none focus:border-zinc-900 shadow-sm transition-colors" />
               </div>
             </div>
 
@@ -534,8 +606,15 @@ export const SettingsPanel = ({
             </div>
             
             <div className="pt-2 border-t border-zinc-100 flex justify-between items-center">
-              <button className="text-xs font-medium text-blue-600 hover:text-blue-800 transition-colors">测试连接状态 →</button>
-              <button className="px-4 py-2 bg-zinc-900 text-white text-xs font-medium rounded hover:bg-zinc-800 transition-colors shadow-sm">保存所有引擎</button>
+              <button onClick={testModelConnection} disabled={modelTestBusy} className="text-xs font-medium text-blue-600 hover:text-blue-800 transition-colors disabled:opacity-50">
+                {modelTestBusy ? '测试中...' : '测试连接状态 →'}
+              </button>
+              <button
+                onClick={() => saveModelSettings(modelSettings)}
+                className="px-4 py-2 bg-zinc-900 text-white text-xs font-medium rounded hover:bg-zinc-800 transition-colors shadow-sm"
+              >
+                保存所有引擎
+              </button>
             </div>
           </div>
         </section>
@@ -1074,3 +1153,60 @@ export const SettingsPanel = ({
     </div>
   );
 };
+
+async function testModelConnectionInBrowser(config) {
+  const provider = String(config?.provider || '');
+  const baseUrl = String(config?.baseUrl || '').replace(/\/+$/, '');
+  const apiKey = String(config?.apiKey || '').trim();
+  const model = String(config?.model || '').trim();
+  if (!provider) throw new Error('缺少服务协议类型。');
+  if (!baseUrl) throw new Error('缺少 Base URL。');
+  if (!apiKey) throw new Error('缺少 API Key。');
+  if (!model) throw new Error('缺少 Model ID。');
+
+  const startedAt = Date.now();
+  if (provider === 'custom_anthropic') {
+    const response = await fetch(baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8,
+        messages: [{ role: 'user', content: 'ping' }]
+      })
+    });
+    const payload = await safeParseJson(response);
+    if (!response.ok) throw new Error(payload?.error?.message || payload?.detail || 'Anthropic 连接失败。');
+    return { ok: true, model, latency_ms: Date.now() - startedAt, message: 'Anthropic 连接成功。' };
+  }
+
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      max_tokens: 8,
+      messages: [{ role: 'user', content: 'ping' }]
+    })
+  });
+  const payload = await safeParseJson(response);
+  if (!response.ok) throw new Error(payload?.error?.message || payload?.detail || '模型连接失败。');
+  return { ok: true, model, latency_ms: Date.now() - startedAt, message: '模型连接成功。' };
+}
+
+async function safeParseJson(response) {
+  const text = await response.text();
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}

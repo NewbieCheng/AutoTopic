@@ -29,6 +29,8 @@ export const Icon = ({ name, className = "w-5 h-5", animate = false }) => {
     volume: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 9H3.75A1.75 1.75 0 002 10.75v2.5C2 14.216 2.784 15 3.75 15H6l5 4V5L6 9zm9.5-.5a5 5 0 010 7m2.5-9.5a8.5 8.5 0 010 12" />,
     paperclip: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16.5 6.75l-7.25 7.25a3 3 0 104.243 4.243l7.25-7.25a5 5 0 10-7.071-7.071L6.42 11.17a7 7 0 109.9 9.9l5.48-5.48" />,
     file: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5zm0 0v5h5M9 13h6M9 17h4" />,
+    eye: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M2.25 12s3.75-6.75 9.75-6.75S21.75 12 21.75 12 18 18.75 12 18.75 2.25 12 2.25 12zM12 14.25A2.25 2.25 0 1012 9.75a2.25 2.25 0 000 4.5z" />,
+    external: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13.5 4.5h6m0 0v6m0-6L10.5 13.5M9 6.75H7.5A2.25 2.25 0 005.25 9v7.5A2.25 2.25 0 007.5 18.75H15A2.25 2.25 0 0017.25 16.5V15" />,
     shield: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 3l7 3v5c0 4.5-2.75 8.5-7 10-4.25-1.5-7-5.5-7-10V6l7-3zm-2 9l1.5 1.5L15 10" />,
     close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />,
     share: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />,

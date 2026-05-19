@@ -127,6 +127,7 @@ export class XhsStore {
         if (!noteId) continue;
         const raw = {
           ...(note.raw && typeof note.raw === 'object' ? note.raw : {}),
+          keyword: note.keyword || '',
           likes: note.likes || 0,
           collects: note.collects || 0,
           comments: note.comment_count ?? note.comments ?? 0,
@@ -167,9 +168,9 @@ export class XhsStore {
   listNotes(params: { q?: string; page?: number; page_size?: number }): any {
     const q = (params.q || '').trim();
     const page = Math.max(1, Number(params.page || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(params.page_size || 20)));
+    const pageSize = Math.min(200, Math.max(1, Number(params.page_size || 20)));
     const rows = q
-      ? this.db.prepare('select * from notes where title like ? or content like ? or author_name like ? or note_id like ? order by id desc').all(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
+      ? this.db.prepare('select * from notes where title like ? or content like ? or author_name like ? or note_id like ? or raw_json like ? order by id desc').all(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`)
       : this.db.prepare('select * from notes order by id desc').all();
     const items = rows.map(noteRow);
     const start = (page - 1) * pageSize;
@@ -185,6 +186,20 @@ export class XhsStore {
       comments: this.db.prepare('select * from comments where note_id=? order by id asc').all(noteId),
       tags: this.db.prepare('select tags.* from tags join note_tags on tags.id=note_tags.tag_id where note_tags.note_id=?').all(noteId)
     };
+  }
+
+  getNotesByIds(noteIds: number[]): any[] {
+    return noteIds
+      .map((noteId) => Number(noteId))
+      .filter((noteId) => Number.isInteger(noteId) && noteId > 0)
+      .map((noteId) => {
+        try {
+          return this.getNote(noteId);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
   }
 
   deleteNotes(noteIds: number[]): any {
@@ -369,6 +384,7 @@ function noteRow(row: any): any {
     title: row.title,
     content: row.content,
     author_name: row.author_name,
+    keyword: raw.keyword || '',
     raw_json: raw,
     likes: raw.likes || 0,
     collects: raw.collects || 0,
